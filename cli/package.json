@@ -1,0 +1,32 @@
+{
+  "name": "tinycloud-cli",
+  "version": "1.0.0",
+  "description": "Scaffold a TinyCloud project",
+  "main": "dist/index.js",
+  "bin": {
+    "tinycloud": "./dist/index.js"
+  },
+  "scripts": {
+    "dev": "tsx src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "npm run build",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "files": ["dist", "README.md", "LICENSE"],
+  "engines": { "node": ">=20" },
+  "keywords": ["tinycloud", "cli", "scaffold", "php", "deploy", "hosting"],
+  "author": "FredyRivera-dev",
+  "license": "Apache-2.0",
+  "type": "module",
+  "devDependencies": {
+    "@commander-js/extra-typings": "^15.0.0",
+    "@types/node": "^26.6.4",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "commander": "^15.0.0",
+    "zod": "^4.6.5"
+  }
+}

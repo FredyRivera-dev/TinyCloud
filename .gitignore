@@ -2,7 +2,8 @@
 .env
 .env.*
 !.env.example
-
+node_modules/*
+cli/node_modules/
 # Frontend build output and dependencies
 front-end/node_modules/
 front-end/.next/
