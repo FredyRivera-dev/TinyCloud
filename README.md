@@ -1,4 +1,8 @@
+<div align="center">
+
 # TinyCloud
+
+<img src="/images/tinycloud-brand.png" width="800"/>
 
 A mini-cloud for deploying your projects.
 
@@ -7,6 +11,8 @@ TinyCloud is a small, self-hostable web app built around five things: **users**,
 domains**. It is a Go API backed by Postgres with a Next.js frontend. This
 version intentionally leaves out instances, Docker orchestration, GitHub,
 Tailscale and deploy pipelines.
+
+</div>
 
 ## Features
 
