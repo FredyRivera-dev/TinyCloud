@@ -1,0 +1,727 @@
+package domains
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"tinycloud/backend/internal/cloudflare"
+	"tinycloud/backend/internal/secrets"
+)
+
+const (
+	usageCacheTTL   = 60 * time.Second
+	maxUsageDays    = 30
+	usageQueryLimit = 15 * time.Second
+)
+
+var (
+	ErrInvalidDomain    = errors.New("invalid domain")
+	ErrInvalidSubdomain = errors.New("invalid subdomain")
+	ErrTokenRequired    = errors.New("a Cloudflare API token is required")
+	ErrZoneInactive     = errors.New("cloudflare zone is not active")
+	ErrDNSConflict      = errors.New("hostname already has a conflicting DNS record")
+)
+
+type ConnectorStatus struct {
+	Running   bool       `json:"running"`
+	StartedAt *time.Time `json:"started_at,omitempty"`
+	Error     string     `json:"error,omitempty"`
+}
+
+type Connector interface {
+	Ensure(accountID, tunnelID, token string) error
+	Stop(accountID string)
+	Status(accountID string) ConnectorStatus
+}
+
+type Service struct {
+	store      *Store
+	cf         *cloudflare.Client
+	cipher     *secrets.Cipher
+	connector  Connector
+	mainTarget string
+	tunnelName string
+	logger     *slog.Logger
+
+	mu sync.Mutex
+
+	usageMu    sync.Mutex
+	usageCache map[int]usageCacheEntry
+}
+
+type LinkParams struct {
+	Domain    string
+	Subdomain string
+	APIToken  string
+}
+
+type LinkResult struct {
+	Account  Account  `json:"account"`
+	Domain   Domain   `json:"domain"`
+	Warnings []string `json:"warnings"`
+}
+
+type UsageTotals struct {
+	Requests int64 `json:"requests"`
+	Bytes    int64 `json:"bytes"`
+	Visits   int64 `json:"visits"`
+}
+
+type UsageSeriesPoint struct {
+	Day      string `json:"day"`
+	Requests int64  `json:"requests"`
+	Bytes    int64  `json:"bytes"`
+	Visits   int64  `json:"visits"`
+}
+
+type RouteUsage struct {
+	DomainID   string `json:"domain_id"`
+	DomainName string `json:"domain_name"`
+	Hostname   string `json:"hostname"`
+	Kind       string `json:"kind"`
+	Requests   int64  `json:"requests"`
+	Bytes      int64  `json:"bytes"`
+	Visits     int64  `json:"visits"`
+}
+
+type Usage struct {
+	Days        int                `json:"days"`
+	GeneratedAt time.Time          `json:"generated_at"`
+	Totals      UsageTotals        `json:"totals"`
+	Series      []UsageSeriesPoint `json:"series"`
+	Routes      []RouteUsage       `json:"routes"`
+	Warnings    []string           `json:"warnings"`
+}
+
+type usageCacheEntry struct {
+	expires time.Time
+	usage   Usage
+}
+
+func NewService(
+	store *Store,
+	cf *cloudflare.Client,
+	cipher *secrets.Cipher,
+	connector Connector,
+	mainTarget string,
+	tunnelName string,
+	logger *slog.Logger,
+) *Service {
+	return &Service{
+		store:      store,
+		cf:         cf,
+		cipher:     cipher,
+		connector:  connector,
+		mainTarget: mainTarget,
+		tunnelName: tunnelName,
+		logger:     logger,
+		usageCache: make(map[int]usageCacheEntry),
+	}
+}
+
+func (s *Service) List(ctx context.Context) ([]Account, error) {
+	accounts, err := s.store.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range accounts {
+		accounts[i].Connector = s.connector.Status(accounts[i].ID)
+	}
+	return accounts, nil
+}
+
+func (s *Service) Link(ctx context.Context, params LinkParams) (LinkResult, error) {
+	domainName, err := NormalizeDomain(params.Domain)
+	if err != nil {
+		return LinkResult{}, fmt.Errorf("%w: %v", ErrInvalidDomain, err)
+	}
+	subdomain, err := NormalizeSubdomain(params.Subdomain)
+	if err != nil {
+		return LinkResult{}, fmt.Errorf("%w: %v", ErrInvalidSubdomain, err)
+	}
+	hostname, err := BuildHostname(domainName, subdomain)
+	if err != nil {
+		return LinkResult{}, fmt.Errorf("%w: %v", ErrInvalidDomain, err)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	zone, token, tokenProvided, err := s.resolveZone(ctx, strings.TrimSpace(params.APIToken), domainName)
+	if err != nil {
+		return LinkResult{}, err
+	}
+	if zone.Status != "active" {
+		return LinkResult{}, fmt.Errorf("%w: %s is %s", ErrZoneInactive, zone.Name, zone.Status)
+	}
+
+	if existing, err := s.store.DomainByZoneID(ctx, zone.ID); err == nil {
+		return LinkResult{}, fmt.Errorf("%w: %s", ErrDomainTaken, existing.Name)
+	} else if !errors.Is(err, ErrNotFound) {
+		return LinkResult{}, err
+	}
+	if taken, err := s.store.HostnameExists(ctx, hostname); err != nil {
+		return LinkResult{}, err
+	} else if taken {
+		return LinkResult{}, fmt.Errorf("%w: %s", ErrHostnameTaken, hostname)
+	}
+
+	account, accountErr := s.store.AccountByCFID(ctx, zone.Account.ID)
+	accountExists := accountErr == nil
+	if accountErr != nil && !errors.Is(accountErr, ErrAccountNotFound) {
+		return LinkResult{}, accountErr
+	}
+
+	tunnel, err := s.cf.EnsureTunnel(ctx, token, zone.Account.ID, s.tunnelName)
+	if err != nil {
+		return LinkResult{}, err
+	}
+	tunnelTarget := tunnel.ID + ".cfargotunnel.com"
+
+	var dnsRecordID string
+	createdDNS := false
+	record, err := s.cf.FindDNSRecord(ctx, token, zone.ID, hostname)
+	if err != nil {
+		return LinkResult{}, err
+	}
+	if record != nil {
+		if !strings.EqualFold(record.Type, "CNAME") ||
+			!strings.EqualFold(record.Content, tunnelTarget) ||
+			!record.Proxied {
+			return LinkResult{}, fmt.Errorf(
+				"%w: %s already has a %s record pointing to %s",
+				ErrDNSConflict, hostname, record.Type, record.Content,
+			)
+		}
+		dnsRecordID = record.ID
+	} else {
+		created, err := s.cf.CreateCNAME(ctx, token, zone.ID, hostname, tunnelTarget)
+		if err != nil {
+			return LinkResult{}, err
+		}
+		dnsRecordID = created.ID
+		createdDNS = true
+	}
+
+	cleanupDNS := func() {
+		if createdDNS {
+			_ = s.cf.DeleteDNSRecord(context.Background(), token, zone.ID, dnsRecordID)
+		}
+	}
+
+	var tokenEnc []byte
+	if tokenProvided {
+		tokenEnc, err = s.cipher.Encrypt(token)
+		if err != nil {
+			cleanupDNS()
+			return LinkResult{}, err
+		}
+	}
+
+	accountName := strings.TrimSpace(zone.Account.Name)
+	if accountName == "" {
+		accountName = zone.Name
+	}
+	if accountExists {
+		if err := s.store.UpdateAccount(ctx, account.ID, accountName, tokenEnc, tunnel.ID, tunnel.Name); err != nil {
+			cleanupDNS()
+			return LinkResult{}, err
+		}
+	} else {
+		if tokenEnc == nil {
+			tokenEnc, err = s.cipher.Encrypt(token)
+			if err != nil {
+				cleanupDNS()
+				return LinkResult{}, err
+			}
+		}
+		account, err = s.store.CreateAccount(ctx, zone.Account.ID, accountName, tokenEnc, tunnel.ID, tunnel.Name)
+		if err != nil {
+			cleanupDNS()
+			_ = s.cf.DeleteTunnel(context.Background(), token, zone.Account.ID, tunnel.ID)
+			return LinkResult{}, err
+		}
+	}
+
+	domain, err := s.store.CreateDomainWithMainRoute(
+		ctx, account.ID, zone.ID, zone.Name, hostname, s.mainTarget, dnsRecordID,
+	)
+	if err != nil {
+		cleanupDNS()
+		if !accountExists {
+			_ = s.store.DeleteAccount(context.Background(), account.ID)
+			_ = s.cf.DeleteTunnel(context.Background(), token, zone.Account.ID, tunnel.ID)
+		}
+		return LinkResult{}, err
+	}
+
+	refreshed, err := s.store.AccountByID(ctx, account.ID)
+	if err != nil {
+		cleanupDNS()
+		_ = s.store.DeleteDomain(context.Background(), domain.ID)
+		if !accountExists {
+			_ = s.store.DeleteAccount(context.Background(), account.ID)
+			_ = s.cf.DeleteTunnel(context.Background(), token, zone.Account.ID, tunnel.ID)
+		}
+		return LinkResult{}, err
+	}
+
+	warnings, err := s.syncAccount(ctx, refreshed, token)
+	if err != nil {
+		cleanupDNS()
+		_ = s.store.DeleteDomain(context.Background(), domain.ID)
+		if !accountExists {
+			_ = s.store.DeleteAccount(context.Background(), account.ID)
+			_ = s.cf.DeleteTunnel(context.Background(), token, zone.Account.ID, tunnel.ID)
+		}
+		return LinkResult{}, err
+	}
+
+	s.invalidateUsage()
+	refreshed, err = s.store.AccountByID(ctx, account.ID)
+	if err != nil {
+		return LinkResult{}, err
+	}
+	refreshed.Connector = s.connector.Status(refreshed.ID)
+	domain, _ = findDomain(refreshed, domain.ID)
+	s.logger.Info("domain linked", "domain", zone.Name, "hostname", hostname, "account_id", account.ID)
+	return LinkResult{Account: refreshed, Domain: domain, Warnings: warnings}, nil
+}
+
+func (s *Service) Sync(ctx context.Context, domainID string) (LinkResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	domain, err := s.store.DomainByID(ctx, domainID)
+	if err != nil {
+		return LinkResult{}, err
+	}
+	account, err := s.store.AccountByID(ctx, domain.AccountID)
+	if err != nil {
+		return LinkResult{}, err
+	}
+	token, err := s.decrypt(account.APITokenEnc)
+	if err != nil {
+		return LinkResult{}, err
+	}
+
+	warnings, err := s.syncAccount(ctx, account, token)
+	if err != nil {
+		return LinkResult{}, err
+	}
+	s.invalidateUsage()
+	refreshed, err := s.store.AccountByID(ctx, account.ID)
+	if err != nil {
+		return LinkResult{}, err
+	}
+	refreshed.Connector = s.connector.Status(refreshed.ID)
+	domain, _ = findDomain(refreshed, domainID)
+	return LinkResult{Account: refreshed, Domain: domain, Warnings: warnings}, nil
+}
+
+func (s *Service) Unlink(ctx context.Context, domainID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	domain, err := s.store.DomainByID(ctx, domainID)
+	if err != nil {
+		return err
+	}
+	account, err := s.store.AccountByID(ctx, domain.AccountID)
+	if err != nil {
+		return err
+	}
+	token, err := s.decrypt(account.APITokenEnc)
+	if err != nil {
+		return err
+	}
+
+	lastDomain := len(account.Domains) == 1
+	if lastDomain {
+		s.connector.Stop(account.ID)
+	} else {
+		if err := s.cf.PutIngress(ctx, token, account.CFAccountID, account.TunnelID, ingressRules(account, domain.ID)); err != nil {
+			return err
+		}
+	}
+
+	for _, route := range domain.Routes {
+		recordID := route.DNSRecordID
+		if recordID == "" {
+			record, err := s.cf.FindDNSRecord(ctx, token, domain.ZoneID, route.Hostname)
+			if err != nil {
+				return err
+			}
+			if record != nil {
+				recordID = record.ID
+			}
+		}
+		if recordID != "" {
+			if err := s.cf.DeleteDNSRecord(ctx, token, domain.ZoneID, recordID); err != nil {
+				return err
+			}
+		}
+	}
+
+	if lastDomain && account.TunnelID != "" {
+		if err := s.deleteTunnelWithRetry(ctx, token, account); err != nil {
+			return err
+		}
+	}
+	if err := s.store.DeleteDomain(ctx, domain.ID); err != nil {
+		return err
+	}
+	if lastDomain {
+		if err := s.store.DeleteAccount(ctx, account.ID); err != nil {
+			return err
+		}
+	}
+	s.invalidateUsage()
+	s.logger.Info("domain unlinked", "domain", domain.Name, "account_id", account.ID)
+	return nil
+}
+
+// Reconcile repairs Cloudflare state after a restart: it re-applies ingress,
+// re-points DNS records at the stored tunnel and starts the connectors.
+func (s *Service) Reconcile(ctx context.Context) {
+	accounts, err := s.store.List(ctx)
+	if err != nil {
+		s.logger.Error("domain reconcile failed to list accounts", "error", err)
+		return
+	}
+	if len(accounts) == 0 {
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, account := range accounts {
+		if len(account.Domains) == 0 {
+			continue
+		}
+		accountCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		token, err := s.decrypt(account.APITokenEnc)
+		if err != nil {
+			cancel()
+			s.logger.Error("domain reconcile could not decrypt token", "account_id", account.ID, "error", err)
+			continue
+		}
+		warnings, err := s.syncAccount(accountCtx, account, token)
+		cancel()
+		if err != nil {
+			s.logger.Error("domain reconcile failed", "account_id", account.ID, "error", err)
+			continue
+		}
+		for _, warning := range warnings {
+			s.logger.Warn("domain reconcile warning", "account_id", account.ID, "warning", warning)
+		}
+	}
+}
+
+func (s *Service) syncAccount(ctx context.Context, account Account, token string) ([]string, error) {
+	tunnel, err := s.cf.EnsureTunnel(ctx, token, account.CFAccountID, s.tunnelName)
+	if err != nil {
+		return nil, err
+	}
+	if tunnel.ID != account.TunnelID || tunnel.Name != account.TunnelName {
+		if err := s.store.UpdateAccountTunnel(ctx, account.ID, tunnel.ID, tunnel.Name); err != nil {
+			return nil, err
+		}
+		account.TunnelID = tunnel.ID
+		account.TunnelName = tunnel.Name
+	}
+
+	if err := s.cf.PutIngress(ctx, token, account.CFAccountID, tunnel.ID, ingressRules(account, "")); err != nil {
+		return nil, err
+	}
+
+	expected := tunnel.ID + ".cfargotunnel.com"
+	for _, domain := range account.Domains {
+		for _, route := range domain.Routes {
+			record, err := s.cf.FindDNSRecord(ctx, token, domain.ZoneID, route.Hostname)
+			if err != nil {
+				return nil, err
+			}
+			if record == nil {
+				created, err := s.cf.CreateCNAME(ctx, token, domain.ZoneID, route.Hostname, expected)
+				if err != nil {
+					return nil, err
+				}
+				if err := s.store.UpdateRouteDNS(ctx, route.ID, created.ID); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			if !strings.EqualFold(record.Type, "CNAME") {
+				return nil, fmt.Errorf("%w: %s has an existing %s record", ErrDNSConflict, route.Hostname, record.Type)
+			}
+			if !strings.EqualFold(record.Content, expected) || !record.Proxied {
+				if !strings.EqualFold(record.Content, expected) &&
+					!strings.HasSuffix(strings.ToLower(record.Content), ".cfargotunnel.com") {
+					return nil, fmt.Errorf("%w: %s points to %s", ErrDNSConflict, route.Hostname, record.Content)
+				}
+				updated, err := s.cf.UpdateCNAME(ctx, token, domain.ZoneID, record.ID, route.Hostname, expected)
+				if err != nil {
+					return nil, err
+				}
+				if err := s.store.UpdateRouteDNS(ctx, route.ID, updated.ID); err != nil {
+					return nil, err
+				}
+			} else if record.ID != route.DNSRecordID {
+				if err := s.store.UpdateRouteDNS(ctx, route.ID, record.ID); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+
+	tunnelToken, err := s.cf.TunnelToken(ctx, token, account.CFAccountID, tunnel.ID)
+	if err != nil {
+		return nil, err
+	}
+	warnings := make([]string, 0)
+	if err := s.connector.Ensure(account.ID, tunnel.ID, tunnelToken); err != nil {
+		warnings = append(warnings,
+			"Cloudflare is configured, but the local cloudflared connector is not running: "+err.Error())
+	}
+	return warnings, nil
+}
+
+func (s *Service) resolveZone(ctx context.Context, tokenInput, domainName string) (cloudflare.Zone, string, bool, error) {
+	if tokenInput != "" {
+		zone, err := s.cf.ZoneByName(ctx, tokenInput, domainName)
+		if err != nil {
+			return cloudflare.Zone{}, "", false, fmt.Errorf("could not read zone %s: %w", domainName, err)
+		}
+		return zone, tokenInput, true, nil
+	}
+
+	accounts, err := s.store.List(ctx)
+	if err != nil {
+		return cloudflare.Zone{}, "", false, err
+	}
+	var lastErr error
+	for _, account := range accounts {
+		token, err := s.decrypt(account.APITokenEnc)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		zone, err := s.cf.ZoneByName(ctx, token, domainName)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		return zone, token, false, nil
+	}
+	if lastErr != nil {
+		return cloudflare.Zone{}, "", false, fmt.Errorf(
+			"%w: no stored token can access %s; enter an API token for this domain",
+			ErrTokenRequired, domainName,
+		)
+	}
+	return cloudflare.Zone{}, "", false, fmt.Errorf(
+		"%w: enter a Cloudflare API token for %s", ErrTokenRequired, domainName,
+	)
+}
+
+func (s *Service) Usage(ctx context.Context, days int) (Usage, error) {
+	if days < 1 || days > maxUsageDays {
+		return Usage{}, fmt.Errorf("days must be between 1 and %d", maxUsageDays)
+	}
+
+	now := time.Now().UTC()
+	s.usageMu.Lock()
+	if cached, ok := s.usageCache[days]; ok && now.Before(cached.expires) {
+		s.usageMu.Unlock()
+		return cached.usage, nil
+	}
+	s.usageMu.Unlock()
+
+	accounts, err := s.store.List(ctx)
+	if err != nil {
+		return Usage{}, err
+	}
+
+	startDay := startOfDayUTC(now).AddDate(0, 0, -(days - 1))
+	series := make([]UsageSeriesPoint, 0, days)
+	seriesIndex := make(map[string]int, days)
+	for i := 0; i < days; i++ {
+		day := startDay.AddDate(0, 0, i).Format("2006-01-02")
+		seriesIndex[day] = len(series)
+		series = append(series, UsageSeriesPoint{Day: day})
+	}
+
+	routes := make([]RouteUsage, 0)
+	routeIndex := make(map[string]int)
+	for _, account := range accounts {
+		for _, domain := range account.Domains {
+			for _, route := range domain.Routes {
+				routeIndex[route.Hostname] = len(routes)
+				routes = append(routes, RouteUsage{
+					DomainID:   domain.ID,
+					DomainName: domain.Name,
+					Hostname:   route.Hostname,
+					Kind:       route.Kind,
+				})
+			}
+		}
+	}
+
+	warnings := make([]string, 0)
+	seenWarnings := make(map[string]bool)
+	addWarning := func(message string) {
+		if !seenWarnings[message] {
+			seenWarnings[message] = true
+			warnings = append(warnings, message)
+		}
+	}
+
+	var totals UsageTotals
+	for _, account := range accounts {
+		if len(account.Domains) == 0 {
+			continue
+		}
+		token, err := s.decrypt(account.APITokenEnc)
+		if err != nil {
+			addWarning(fmt.Sprintf("Usage for %s is unavailable: the stored API token could not be decrypted.", account.Name))
+			continue
+		}
+		for _, domain := range account.Domains {
+			hostnames := make([]string, 0, len(domain.Routes))
+			for _, route := range domain.Routes {
+				hostnames = append(hostnames, route.Hostname)
+			}
+			if len(hostnames) == 0 {
+				continue
+			}
+			queryCtx, cancel := context.WithTimeout(ctx, usageQueryLimit)
+			groups, err := s.cf.ZoneUsage(queryCtx, token, domain.ZoneID, hostnames, startDay, now)
+			cancel()
+			if err != nil {
+				if cloudflare.IsAnalyticsUnauthorized(err) {
+					addWarning(fmt.Sprintf(
+						"Cloudflare analytics permission is missing for %s. Add the Analytics Read permission to the API token to see traffic.",
+						account.Name,
+					))
+				} else {
+					addWarning(fmt.Sprintf("Usage for %s could not be loaded: %v", domain.Name, err))
+				}
+				continue
+			}
+			for _, group := range groups {
+				index, ok := routeIndex[group.Hostname]
+				if !ok {
+					continue
+				}
+				routes[index].Requests += group.Requests
+				routes[index].Bytes += group.Bytes
+				routes[index].Visits += group.Visits
+				totals.Requests += group.Requests
+				totals.Bytes += group.Bytes
+				totals.Visits += group.Visits
+				if pos, ok := seriesIndex[group.Hour.UTC().Format("2006-01-02")]; ok {
+					series[pos].Requests += group.Requests
+					series[pos].Bytes += group.Bytes
+					series[pos].Visits += group.Visits
+				}
+			}
+		}
+	}
+
+	usage := Usage{
+		Days:        days,
+		GeneratedAt: time.Now().UTC(),
+		Totals:      totals,
+		Series:      series,
+		Routes:      routes,
+		Warnings:    warnings,
+	}
+	s.usageMu.Lock()
+	s.usageCache[days] = usageCacheEntry{expires: time.Now().Add(usageCacheTTL), usage: usage}
+	s.usageMu.Unlock()
+	return usage, nil
+}
+
+func (s *Service) invalidateUsage() {
+	s.usageMu.Lock()
+	s.usageCache = make(map[int]usageCacheEntry)
+	s.usageMu.Unlock()
+}
+
+func (s *Service) decrypt(encrypted []byte) (string, error) {
+	if len(encrypted) == 0 {
+		return "", errors.New("stored Cloudflare API token is empty")
+	}
+	token, err := s.cipher.Decrypt(encrypted)
+	if err != nil {
+		return "", fmt.Errorf("decrypt Cloudflare API token: %w", err)
+	}
+	return token, nil
+}
+
+func (s *Service) deleteTunnelWithRetry(ctx context.Context, token string, account Account) error {
+	var lastErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		err := s.cf.DeleteTunnel(ctx, token, account.CFAccountID, account.TunnelID)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if errors.Is(err, cloudflare.ErrUnauthorized) {
+			return err
+		}
+		if attempt < 4 {
+			if !sleepContext(ctx, 2*time.Second) {
+				return ctx.Err()
+			}
+		}
+	}
+	return lastErr
+}
+
+func ingressRules(account Account, excludeDomainID string) []cloudflare.IngressRule {
+	rules := make([]cloudflare.IngressRule, 0)
+	for _, domain := range account.Domains {
+		if domain.ID == excludeDomainID {
+			continue
+		}
+		for _, route := range domain.Routes {
+			rules = append(rules, cloudflare.IngressRule{
+				Hostname: route.Hostname,
+				Service:  route.Target,
+			})
+		}
+	}
+	return rules
+}
+
+func findDomain(account Account, domainID string) (Domain, bool) {
+	for _, domain := range account.Domains {
+		if domain.ID == domainID {
+			return domain, true
+		}
+	}
+	return Domain{}, false
+}
+
+func startOfDayUTC(value time.Time) time.Time {
+	year, month, day := value.UTC().Date()
+	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+}
+
+func sleepContext(ctx context.Context, duration time.Duration) bool {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}

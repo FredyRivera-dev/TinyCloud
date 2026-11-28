@@ -14,12 +14,40 @@ import (
 
 	"tinycloud/backend/internal/api"
 	"tinycloud/backend/internal/auth"
+	"tinycloud/backend/internal/cloudflare"
 	"tinycloud/backend/internal/config"
 	"tinycloud/backend/internal/database"
+	"tinycloud/backend/internal/domains"
 	"tinycloud/backend/internal/hoststats"
 	"tinycloud/backend/internal/projects"
+	"tinycloud/backend/internal/secrets"
+	"tinycloud/backend/internal/tunnel"
 	"tinycloud/backend/internal/users"
 )
+
+// connectorAdapter converts the tunnel manager's status into the shape the
+// domain service exposes to the API. It keeps the domains package independent
+// from the process supervisor.
+type connectorAdapter struct {
+	manager *tunnel.Manager
+}
+
+func (a connectorAdapter) Ensure(accountID, tunnelID, token string) error {
+	return a.manager.Ensure(accountID, tunnelID, token)
+}
+
+func (a connectorAdapter) Stop(accountID string) {
+	a.manager.Stop(accountID)
+}
+
+func (a connectorAdapter) Status(accountID string) domains.ConnectorStatus {
+	status := a.manager.Status(accountID)
+	return domains.ConnectorStatus{
+		Running:   status.Running,
+		StartedAt: status.StartedAt,
+		Error:     status.Error,
+	}
+}
 
 func main() {
 	cfg, err := config.Load()
@@ -89,8 +117,37 @@ func main() {
 	collector := hoststats.NewCollector(statsStore, cfg.StatsInterval, cfg.StatsRetentionDays, cfg.HostProc, cfg.HostRoot, logger)
 	collector.Start(ctx)
 
+	encryptionKey, err := secrets.ParseKey(cfg.EncryptionKey)
+	if cfg.EncryptionKey == "" {
+		encryptionKey, err = secrets.DeriveFromJWT(cfg.JWTSecret)
+		logger.Warn("ENCRYPTION_KEY is not set: deriving the Cloudflare token encryption key from JWT_SECRET; set ENCRYPTION_KEY before rotating JWT_SECRET")
+	}
+	if err != nil {
+		logger.Error("invalid encryption key", "error", err)
+		os.Exit(1)
+	}
+	cipher, err := secrets.New(encryptionKey)
+	if err != nil {
+		logger.Error("could not initialize secret encryption", "error", err)
+		os.Exit(1)
+	}
+
+	tunnelManager := tunnel.NewManager(cfg.CloudflaredPath, logger)
+	defer tunnelManager.Close()
+
+	domainService := domains.NewService(
+		domains.NewStore(pool),
+		cloudflare.NewWithBaseURL(cfg.CloudflareAPIBaseURL, nil),
+		cipher,
+		connectorAdapter{manager: tunnelManager},
+		cfg.DomainMainTarget,
+		cfg.TunnelName,
+		logger,
+	)
+	go domainService.Reconcile(ctx)
+
 	authManager := auth.NewManager(cfg.JWTSecret, cfg.JWTExpiry)
-	handler := api.New(cfg, pool, userStore, projectStore, statsStore, authManager, logger)
+	handler := api.New(cfg, pool, userStore, projectStore, statsStore, domainService, authManager, logger)
 
 	server := &http.Server{
 		Addr:              net.JoinHostPort(cfg.Host, cfg.Port),

@@ -36,6 +36,14 @@ type Config struct {
 	HostProc           string
 	HostRoot           string
 
+	// Cloudflare domain linking. EncryptionKey is optional: when empty the API
+	// derives a key from JWT_SECRET and logs a warning.
+	EncryptionKey        string
+	CloudflaredPath      string
+	DomainMainTarget     string
+	TunnelName           string
+	CloudflareAPIBaseURL string
+
 	// Database pool tuning. The defaults are deliberately conservative: one
 	// API instance should not exhaust Postgres max_connections, while MinConns
 	// keeps a couple of warm connections for the first requests.
@@ -63,6 +71,12 @@ func Load() (Config, error) {
 		StatsRetentionDays: 90,
 		HostProc:           env("HOST_PROC", "/proc"),
 		HostRoot:           env("HOST_ROOT", "/"),
+
+		EncryptionKey:        strings.TrimSpace(os.Getenv("ENCRYPTION_KEY")),
+		CloudflaredPath:      env("CLOUDFLARED_PATH", "cloudflared"),
+		DomainMainTarget:     env("DOMAIN_MAIN_TARGET", "http://web:3000"),
+		TunnelName:           env("CLOUDFLARE_TUNNEL_NAME", "tinycloud"),
+		CloudflareAPIBaseURL: env("CLOUDFLARE_API_BASE_URL", "https://api.cloudflare.com/client/v4"),
 
 		DBPoolMax:               defaultPoolMax,
 		DBPoolMin:               defaultPoolMin,
@@ -92,6 +106,12 @@ func Load() (Config, error) {
 	}
 	if cfg.AdminPassword != "" && len(cfg.AdminPassword) < 8 {
 		return Config{}, fmt.Errorf("ADMIN_PASSWORD must be at least 8 characters")
+	}
+	if !strings.HasPrefix(cfg.DomainMainTarget, "http://") && !strings.HasPrefix(cfg.DomainMainTarget, "https://") {
+		return Config{}, fmt.Errorf("DOMAIN_MAIN_TARGET must start with http:// or https://")
+	}
+	if !strings.HasPrefix(cfg.CloudflareAPIBaseURL, "http://") && !strings.HasPrefix(cfg.CloudflareAPIBaseURL, "https://") {
+		return Config{}, fmt.Errorf("CLOUDFLARE_API_BASE_URL must start with http:// or https://")
 	}
 
 	interval, err := time.ParseDuration(env("STATS_INTERVAL", "60s"))

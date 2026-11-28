@@ -432,3 +432,126 @@ export async function getStatsHistory(params: {
     "Failed to fetch host history",
   );
 }
+
+// --- Domains (admin) ---
+
+export type DomainRouteKind = "main" | "service";
+
+export type DomainRoute = {
+  id: string;
+  domain_id: string;
+  hostname: string;
+  kind: DomainRouteKind;
+  target: string;
+  dns_record_id: string;
+  created_at: string;
+};
+
+export type LinkedDomain = {
+  id: string;
+  account_id: string;
+  zone_id: string;
+  name: string;
+  created_at: string;
+  routes: DomainRoute[];
+};
+
+export type DomainConnector = {
+  running: boolean;
+  started_at?: string;
+  error?: string;
+};
+
+export type CloudflareAccount = {
+  id: string;
+  cf_account_id: string;
+  name: string;
+  tunnel_id?: string;
+  tunnel_name?: string;
+  created_at: string;
+  updated_at: string;
+  domains: LinkedDomain[];
+  connector: DomainConnector;
+};
+
+export type LinkDomainPayload = {
+  domain: string;
+  subdomain?: string;
+  api_token?: string;
+};
+
+export type LinkDomainResult = {
+  account: CloudflareAccount;
+  domain: LinkedDomain;
+  warnings: string[] | null;
+};
+
+export type DomainUsageTotals = {
+  requests: number;
+  bytes: number;
+  visits: number;
+};
+
+export type DomainUsagePoint = DomainUsageTotals & {
+  day: string;
+};
+
+export type DomainRouteUsage = DomainUsageTotals & {
+  domain_id: string;
+  domain_name: string;
+  hostname: string;
+  kind: DomainRouteKind;
+};
+
+export type DomainUsage = {
+  days: number;
+  generated_at: string;
+  totals: DomainUsageTotals;
+  series: DomainUsagePoint[];
+  routes: DomainRouteUsage[];
+  warnings: string[] | null;
+};
+
+export async function getDomains(): Promise<CloudflareAccount[]> {
+  return apiFetch<CloudflareAccount[]>(
+    "/admin/domains",
+    { headers: authHeaders() },
+    "Failed to fetch domains",
+  );
+}
+
+export async function linkDomain(params: LinkDomainPayload): Promise<LinkDomainResult> {
+  return apiFetch<LinkDomainResult>(
+    "/admin/domains",
+    {
+      method: "POST",
+      headers: authHeaders(true),
+      body: JSON.stringify(params),
+    },
+    "Failed to link domain",
+  );
+}
+
+export async function syncDomain(id: string): Promise<LinkDomainResult> {
+  return apiFetch<LinkDomainResult>(
+    `/admin/domains/${id}/sync`,
+    { method: "POST", headers: authHeaders() },
+    "Failed to sync domain",
+  );
+}
+
+export async function unlinkDomain(id: string): Promise<void> {
+  return apiFetch<void>(
+    `/admin/domains/${id}`,
+    { method: "DELETE", headers: authHeaders() },
+    "Failed to unlink domain",
+  );
+}
+
+export async function getDomainUsage(days: number): Promise<DomainUsage> {
+  return apiFetch<DomainUsage>(
+    `/admin/domains/usage?days=${days}`,
+    { headers: authHeaders() },
+    "Failed to fetch domain usage",
+  );
+}

@@ -2,11 +2,11 @@
 
 A mini-cloud for deploying your projects.
 
-TinyCloud is a small, self-hostable web app built around four things: **users**,
-**projects**, **project membership**, and **host stats**. It is a Go API backed by
-Postgres with a Next.js frontend. This version intentionally leaves out
-instances, Docker orchestration, GitHub, Cloudflare, Tailscale and deploy
-pipelines.
+TinyCloud is a small, self-hostable web app built around five things: **users**,
+**projects**, **project membership**, **host stats**, and optional **Cloudflare
+domains**. It is a Go API backed by Postgres with a Next.js frontend. This
+version intentionally leaves out instances, Docker orchestration, GitHub,
+Tailscale and deploy pipelines.
 
 ## Features
 
@@ -14,6 +14,8 @@ pipelines.
 - Admin-managed user accounts (registration is disabled).
 - Projects with `owner` / `member` roles and admin-only project creation.
 - Host-only stats (CPU, RAM, disk, uptime) sampled every 60 seconds, kept 90 days.
+- Optional Cloudflare domains: link one or more zones, share a tunnel per
+  Cloudflare account, and see request, bandwidth and visit usage on the same page.
 - One frontend that works locally, on Vercel, and in a shared Docker instance.
 
 ## Repository layout
@@ -132,6 +134,96 @@ being a permanent design constraint.
 > With Docker Desktop on macOS or Windows, `/proc` and `/` are those of the Linux
 > VM, not of the host operating system.
 
+## Cloudflare domains
+
+Domains are optional and admin-only. The setup screen offers to link one, and
+the **Domains** page can add more at any time. A domain is a Cloudflare zone
+that is already active in the account that owns the API token.
+
+How linking works:
+
+1. The API resolves the zone and its Cloudflare account from the domain name and
+   API token. The token is verified by using it; it is never echoed back.
+2. If the account is new, a remotely-managed tunnel named `tinycloud` is created.
+   Every domain in the same Cloudflare account reuses that tunnel.
+3. A proxied `CNAME` points the chosen hostname at
+   `<tunnel_id>.cfargotunnel.com`. The apex is supported through Cloudflare's
+   CNAME flattening.
+4. Remote ingress sends the hostname to `DOMAIN_MAIN_TARGET`, which is
+   `http://web:3000` in the Docker stack and `http://localhost:3000` in local
+   development.
+5. The API starts one `cloudflared` child process per Cloudflare account with
+   the tunnel token supplied through the environment. The child receives only
+   the tunnel token and basic runtime variables (home, `PATH`, proxy and TLS
+   certificate paths); API secrets such as `DATABASE_URL` and `JWT_SECRET` are
+   not inherited.
+
+The link flow is lazy and reversible:
+
+- The tunnel is created only when the account has at least one route.
+- Removing the last domain from an account stops the connector and deletes the
+  tunnel. A tunnel that is already gone counts as success.
+- Unlinking removes the route's DNS record and ingress entry. Removing a domain
+  does not touch the zone or unrelated DNS records.
+
+Subdomains are a single label (`cloud`, `app-1`). Leaving the subdomain empty
+uses the zone apex. `api`, `www`, `mail`, `smtp`, `imap`, `pop`, `ftp` and `admin`
+are reserved. Multi-level subdomains such as `a.b.example.com` require a paid
+Cloudflare Advanced Certificate.
+
+### Multiple domains and accounts
+
+A Cloudflare account can contain several zones. Linking a second domain from the
+same account reuses the existing `tinycloud` tunnel and connector; TinyCloud
+only adds the new DNS record and ingress rule. Linking a domain from another
+account creates a separate tunnel and a separate `cloudflared` process.
+
+When linking a second domain in the same account, the API token can be left
+empty: the API tries the tokens already stored. If the stored token is scoped to
+the first zone only, enter a token that can read the new zone. A token entered
+for an existing account replaces the token stored for that whole account, so it
+must keep access to every linked zone.
+
+### API token permissions
+
+Create a scoped token in the Cloudflare dashboard with:
+
+- **Zone → Zone → Read**
+- **Zone → DNS → Edit**
+- **Account → Cloudflare Tunnel → Edit**
+- **Zone → Analytics → Read** (for the Usage section)
+- **Account → Account Analytics → Read** (optional, for account-level datasets)
+
+The first three are required to link a domain. Analytics Read is optional: when
+it is missing, the domain still links and the Usage section explains that traffic
+stats need the extra permission. Tokens are encrypted at rest with AES-256-GCM
+and are never returned by the API or written to logs.
+
+Set `ENCRYPTION_KEY` to a stable 32-byte key before storing domains. When it is
+empty, the API derives a key from `JWT_SECRET` and logs a warning; rotating
+`JWT_SECRET` afterwards makes stored tokens unreadable. Generate a key with:
+
+```bash
+openssl rand -base64 32
+```
+
+### Usage analytics
+
+Usage appears below the linked domains on the Domains page. It uses Cloudflare's
+GraphQL Analytics API (`httpRequestsAdaptiveGroups`) for requests, edge response
+bytes and visits per hostname, with a 7, 14 or 30 day range. Results are cached
+for one minute.
+
+Cloudflare's HTTP dataset is sampled, so the numbers are useful estimates rather
+than billing-grade counters. Tunnel status is separate: it comes from the tunnel
+detail and connections endpoints, and the connector badge reflects the local
+`cloudflared` process. WAN tunnel analytics do not apply to `cloudflared`
+tunnels; traffic is attributed through the route hostnames instead.
+
+For local development, install `cloudflared` (or point `CLOUDFLARED_PATH` at it)
+and set `DOMAIN_MAIN_TARGET=http://localhost:3000`. The Docker API image already
+contains the connector.
+
 ## Docker
 
 ### Postgres only
@@ -162,6 +254,11 @@ Compose file: `docker/docker.dev.full.yml`.
 - **api**: exposed only on `127.0.0.1:5950` for debugging.
 - **db**: internal only.
 
+The API image includes `cloudflared`. Linked domains route through the tunnel to
+`http://web:3000` inside the compose network, so the web port does not need to be
+public for Cloudflare traffic. The connector is supervised by the API, not by a
+separate compose service; this avoids mounting the Docker socket.
+
 The frontend calls same-origin `/api/*`, and Next.js rewrites those requests to
 `API_PROXY_TARGET`. The target is baked in at build time, so the compose file
 passes `http://api:5950` as a Docker build arg.
@@ -182,6 +279,10 @@ Notes:
 - `API_PROXY_TARGET` is read by `next.config.ts` during `next build`; changing it
   requires a new deployment.
 - The API must be reachable from Vercel over HTTPS.
+- If the API links domains while the frontend is hosted on Vercel, set
+  `DOMAIN_MAIN_TARGET` on the API to the Vercel URL (for example
+  `https://tinycloud.vercel.app`). The tunnel connector runs next to the API, so
+  it cannot reach a `web` service that only exists in the Docker stack.
 - Requests from the browser go to the Vercel app and are proxied server-side, so
   browser CORS does not apply to the normal flow.
 - If you call the API directly from another origin, add that origin to
@@ -205,6 +306,11 @@ Backend (`back-end/`):
 | `STATS_RETENTION_DAYS` | `90` | Host sample retention |
 | `HOST_PROC` | `/proc` | Path to host `/proc` |
 | `HOST_ROOT` | `/` | Path to host root filesystem |
+| `ENCRYPTION_KEY` | empty | Base64/hex 32-byte key for Cloudflare tokens |
+| `CLOUDFLARED_PATH` | `cloudflared` | Connector binary path |
+| `DOMAIN_MAIN_TARGET` | `http://web:3000` | Ingress target for the main app |
+| `CLOUDFLARE_TUNNEL_NAME` | `tinycloud` | Shared tunnel name per account |
+| `CLOUDFLARE_API_BASE_URL` | `https://api.cloudflare.com/client/v4` | Advanced: API base URL override |
 | `PG_POOL_MAX` | `10` | Max Postgres connections |
 | `PG_POOL_MIN` | `2` | Warm Postgres connections |
 | `PG_POOL_MAX_LIFETIME` | `30m` | Connection max age |
@@ -244,6 +350,10 @@ All protected routes expect `Authorization: Bearer <token>`. Errors use
 | `DELETE` | `/projects/{id}/members/{userId}` | owner (members only) or admin |
 | `GET` | `/admin/stats/overview` | admin |
 | `GET` | `/admin/stats/history?days=&tz=` | admin |
+| `GET` / `POST` | `/admin/domains` | admin |
+| `GET` | `/admin/domains/usage?days=` | admin |
+| `POST` | `/admin/domains/{id}/sync` | admin |
+| `DELETE` | `/admin/domains/{id}` | admin |
 
 ## Development commands
 
@@ -259,7 +369,11 @@ make fmt      # gofmt
 ## Security notes
 
 - Set a long, random `JWT_SECRET` outside development.
+- Set a stable `ENCRYPTION_KEY` before linking Cloudflare domains. Treat it like
+  any other production secret: losing it makes stored API tokens unreadable.
 - Put the public deployment behind TLS and a reverse proxy.
 - TinyCloud does not ship rate limiting; add it at the proxy for public
   deployments.
 - Passwords are hashed with bcrypt and JWTs expire after 24 hours.
+- Cloudflare API tokens are scoped, encrypted at rest and never returned by the
+  API. Use a dedicated token per deployment rather than a global API key.

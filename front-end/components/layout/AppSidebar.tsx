@@ -2,11 +2,11 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { GraphUp, Cloud, Group, User } from "iconoir-react";
+import { GraphUp, Cloud, Globe, Group, User } from "iconoir-react";
 import { useAuthStore } from "@/lib/auth-store";
 
 type Props = {
-  active: "projects" | "users" | "stats" | "profile" | "none";
+  active: "projects" | "domains" | "users" | "stats" | "profile" | "none";
 };
 
 export function AppSidebar({ active }: Props) {
@@ -34,6 +34,19 @@ export function AppSidebar({ active }: Props) {
           <Cloud className="h-[18px] w-[18px] shrink-0" />
           <span className="whitespace-nowrap opacity-0 group-hover/sidebar:opacity-100 transition-opacity duration-150 overflow-hidden">Projects</span>
         </Link>
+        {isAdmin && (
+          <Link
+            href="/admin/domains"
+            className={
+              active === "domains"
+                ? "flex items-center gap-3 rounded-md bg-muted px-2.5 py-2 text-sm font-medium text-foreground"
+                : "flex items-center gap-3 rounded-md px-2.5 py-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+            }
+          >
+            <Globe className="h-[18px] w-[18px] shrink-0" />
+            <span className="whitespace-nowrap opacity-0 group-hover/sidebar:opacity-100 transition-opacity duration-150 overflow-hidden">Domains</span>
+          </Link>
+        )}
         {isAdmin && (
           <Link
             href="/users"

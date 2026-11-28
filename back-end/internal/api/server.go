@@ -8,6 +8,7 @@ import (
 
 	"tinycloud/backend/internal/auth"
 	"tinycloud/backend/internal/config"
+	"tinycloud/backend/internal/domains"
 	"tinycloud/backend/internal/hoststats"
 	"tinycloud/backend/internal/projects"
 	"tinycloud/backend/internal/users"
@@ -19,6 +20,7 @@ type Server struct {
 	users    *users.Store
 	projects *projects.Store
 	stats    *hoststats.Store
+	domains  *domains.Service
 	auth     *auth.Manager
 	logger   *slog.Logger
 	mux      *http.ServeMux
@@ -30,6 +32,7 @@ func New(
 	userStore *users.Store,
 	projectStore *projects.Store,
 	statsStore *hoststats.Store,
+	domainService *domains.Service,
 	authManager *auth.Manager,
 	logger *slog.Logger,
 ) *Server {
@@ -39,6 +42,7 @@ func New(
 		users:    userStore,
 		projects: projectStore,
 		stats:    statsStore,
+		domains:  domainService,
 		auth:     authManager,
 		logger:   logger,
 	}
@@ -77,6 +81,12 @@ func (s *Server) routes() {
 
 	mux.Handle("GET /admin/stats/overview", s.requireAdmin(http.HandlerFunc(s.handleStatsOverview)))
 	mux.Handle("GET /admin/stats/history", s.requireAdmin(http.HandlerFunc(s.handleStatsHistory)))
+
+	mux.Handle("GET /admin/domains", s.requireAdmin(http.HandlerFunc(s.handleListDomains)))
+	mux.Handle("POST /admin/domains", s.requireAdmin(http.HandlerFunc(s.handleLinkDomain)))
+	mux.Handle("GET /admin/domains/usage", s.requireAdmin(http.HandlerFunc(s.handleDomainUsage)))
+	mux.Handle("POST /admin/domains/{id}/sync", s.requireAdmin(http.HandlerFunc(s.handleSyncDomain)))
+	mux.Handle("DELETE /admin/domains/{id}", s.requireAdmin(http.HandlerFunc(s.handleUnlinkDomain)))
 
 	s.mux = mux
 }

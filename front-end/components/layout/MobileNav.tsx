@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuthStore } from "@/lib/auth-store";
 import { cn } from "@/lib/utils";
-import { GraphUp, Cloud, Group, ArrowLeft, ViewGrid, User } from "iconoir-react";
+import { GraphUp, Cloud, Globe, Group, ArrowLeft, ViewGrid, User } from "iconoir-react";
 
 function linkClass(active: boolean) {
   return cn(
@@ -59,6 +59,12 @@ export function MobileNav({ open, onNavigate }: { open: boolean; onNavigate: () 
                 <Cloud className="h-4 w-4" />
                 Projects
               </Link>
+              {isAdmin && (
+                <Link href="/admin/domains" className={linkClass(pathname === "/admin/domains")}>
+                  <Globe className="h-4 w-4" />
+                  Domains
+                </Link>
+              )}
               {isAdmin && (
                 <Link href="/users" className={linkClass(pathname === "/users")}>
                   <Group className="h-4 w-4" />

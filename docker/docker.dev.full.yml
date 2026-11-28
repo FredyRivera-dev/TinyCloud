@@ -40,6 +40,14 @@ services:
       HOST_ROOT: /host
       PG_POOL_MAX: ${PG_POOL_MAX:-10}
       PG_POOL_MIN: ${PG_POOL_MIN:-2}
+      # Cloudflare domains: the API starts one cloudflared child per account.
+      # Set ENCRYPTION_KEY in .env before relying on stored API tokens; when it
+      # is empty the API derives a key from JWT_SECRET.
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      CLOUDFLARED_PATH: /usr/local/bin/cloudflared
+      DOMAIN_MAIN_TARGET: http://web:3000
+      CLOUDFLARE_TUNNEL_NAME: ${CLOUDFLARE_TUNNEL_NAME:-tinycloud}
+    stop_grace_period: 30s
     ports:
       # Debug only: keep the API private to the host.
       - "127.0.0.1:5950:5950"
