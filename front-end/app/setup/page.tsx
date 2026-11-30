@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useMemo } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { getSetupStatus } from "@/lib/api";
@@ -13,7 +13,7 @@ type Status = "checking" | "needs_setup" | "redirecting" | "unreachable";
 
 export default function SetupPage() {
   const router = useRouter();
-  const seed = 73;
+  const seed = useMemo(() => Math.floor(Math.random() * 100), []);
   const [status, setStatus] = useState<Status>("checking");
   const [checkError, setCheckError] = useState<string | null>(null);
 

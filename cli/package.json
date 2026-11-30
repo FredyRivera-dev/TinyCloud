@@ -13,9 +13,22 @@
     "prepublishOnly": "npm run build",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
-  "files": ["dist", "README.md", "LICENSE"],
-  "engines": { "node": ">=20" },
-  "keywords": ["tinycloud", "cli", "scaffold", "php", "deploy", "hosting"],
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "tinycloud",
+    "cli",
+    "scaffold",
+    "php",
+    "deploy",
+    "hosting"
+  ],
   "author": "FredyRivera-dev",
   "license": "Apache-2.0",
   "type": "module",
@@ -26,7 +39,9 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
+    "@clack/prompts": "^1.9.0",
     "commander": "^15.0.0",
+    "yaml": "^2.9.1",
     "zod": "^4.6.5"
   }
 }

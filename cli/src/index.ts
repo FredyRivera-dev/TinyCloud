@@ -1,13 +1,29 @@
 #!/usr/bin/env node
-import { Command } from "@commander-js/extra-typings";
+import { Command, Option } from "@commander-js/extra-typings";
 import path from "node:path";
-import { mkdir, writeFile } from "node:fs/promises";
-import {
-  CONFIG_FILENAME,
-  CONFIG_VERSION,
-  TinyCloudConfigSchema,
-} from "./schema.js";
-import { configPathFor, pathExists, promptForDir } from "./utils.js";
+import { stdin, stdout } from "node:process";
+import { cancel, outro } from "@clack/prompts";
+import { CONFIG_FILENAME, CONFIG_VERSION, TinyCloudConfigSchema } from "./schema.js";
+import { DOC_FORMATS, renderDocs } from "./docs.js";
+import { WizardCancelled, runWizard } from "./wizard.js";
+import { configPathFor, formatIssues, pathExists, writeConfig } from "./utils.js";
+
+async function runMinimal(rawDir: string, force: boolean): Promise<void> {
+  const targetDir = path.resolve(rawDir);
+
+  const parsed = TinyCloudConfigSchema.safeParse({ version: CONFIG_VERSION });
+  if (!parsed.success) {
+    throw new Error(`Invalid ${CONFIG_FILENAME}: ${formatIssues(parsed.error.issues)}`);
+  }
+
+  if (!force && (await pathExists(configPathFor(targetDir)))) {
+    throw new Error(`${CONFIG_FILENAME} already exists in ${targetDir}. Use --force to overwrite.`);
+  }
+
+  await writeConfig(targetDir, parsed.data);
+  console.log(`init ${targetDir}`);
+  console.log(`  - ${CONFIG_FILENAME}`);
+}
 
 const program = new Command()
   .name("tinycloud")
@@ -16,36 +32,38 @@ const program = new Command()
 
 program
   .command("init")
-  .description("Create tinycloud.json in a folder")
-  .argument("[dir]", "target directory (prompted when omitted)")
-  .option("--force", "overwrite if the target already exists", false)
+  .description("Create tinycloud.json (interactive wizard, or minimal with --yes)")
+  .argument("[dir]", "target directory")
+  .option("-y, --yes", "skip prompts and write a minimal tinycloud.json", false)
+  .option("--force", "overwrite an existing tinycloud.json", false)
   .action(async (dir, options) => {
-    const rawDir = dir ?? (await promptForDir());
-    const targetDir = path.resolve(rawDir);
-
-    const parsed = TinyCloudConfigSchema.safeParse({
-      version: CONFIG_VERSION,
-    });
-    if (!parsed.success) {
-      const msg = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
-      console.error(`Invalid ${CONFIG_FILENAME}: ${msg}`);
+    const interactive = !options.yes && Boolean(stdin.isTTY && stdout.isTTY);
+    try {
+      if (interactive) {
+        const { targetDir, config } = await runWizard(dir, options.force);
+        const written = await writeConfig(targetDir, config);
+        outro(`Wrote ${written}`);
+        return;
+      }
+      await runMinimal(dir ?? ".", options.force);
+    } catch (error) {
+      if (error instanceof WizardCancelled) {
+        cancel("Cancelled.");
+      } else {
+        console.error(error instanceof Error ? error.message : String(error));
+      }
       process.exitCode = 1;
-      return;
     }
+  });
 
-    const configPath = configPathFor(targetDir);
-
-    if (!options.force && (await pathExists(configPath))) {
-      console.error(`${CONFIG_FILENAME} already exists in ${targetDir}. Use --force to overwrite.`);
-      process.exitCode = 1;
-      return;
-    }
-
-    await mkdir(targetDir, { recursive: true });
-    await writeFile(configPath, JSON.stringify(parsed.data, null, 2) + "\n", "utf8");
-
-    console.log(`init ${targetDir}`);
-    console.log(`  - ${CONFIG_FILENAME}`);
+program
+  .command("docs")
+  .description("Print the tinycloud.json reference (for humans and agents)")
+  .addOption(
+    new Option("--format <format>", "output format").choices(DOC_FORMATS).default("text"),
+  )
+  .action((options) => {
+    process.stdout.write(renderDocs(options.format));
   });
 
 await program.parseAsync();

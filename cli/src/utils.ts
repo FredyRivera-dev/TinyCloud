@@ -1,22 +1,8 @@
 import path from "node:path";
-import { access } from "node:fs/promises";
-import { stdin as input, stdout as output } from "node:process";
-import { createInterface } from "node:readline/promises";
-import { CONFIG_FILENAME } from "./schema.js";
+import { access, mkdir, writeFile } from "node:fs/promises";
+import { CONFIG_FILENAME, type TinyCloudConfig } from "./schema.js";
 
 export const DEFAULT_DIR = "tinycloud-app";
-
-export async function promptForDir(): Promise<string> {
-  if (!input.isTTY) return ".";
-  const rl = createInterface({ input, output });
-  try {
-    const answer = await rl.question(`Target directory (./${DEFAULT_DIR}): `);
-    const trimmed = answer.trim();
-    return trimmed === "" ? DEFAULT_DIR : trimmed;
-  } finally {
-    rl.close();
-  }
-}
 
 export async function pathExists(p: string): Promise<boolean> {
   try {
@@ -29,4 +15,19 @@ export async function pathExists(p: string): Promise<boolean> {
 
 export function configPathFor(targetDir: string): string {
   return path.join(targetDir, CONFIG_FILENAME);
+}
+
+export function formatIssues(
+  issues: readonly { path: readonly PropertyKey[]; message: string }[],
+): string {
+  return issues
+    .map((i) => `${i.path.map(String).join(".") || "(root)"}: ${i.message}`)
+    .join("; ");
+}
+
+export async function writeConfig(targetDir: string, config: TinyCloudConfig): Promise<string> {
+  await mkdir(targetDir, { recursive: true });
+  const configPath = configPathFor(targetDir);
+  await writeFile(configPath, JSON.stringify(config, null, 2) + "\n", "utf8");
+  return configPath;
 }

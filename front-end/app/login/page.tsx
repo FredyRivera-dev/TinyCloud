@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { getSetupStatus } from "@/lib/api";
@@ -11,7 +11,7 @@ import Dither from "@/components/Dither";
 export default function LoginPage() {
   const router = useRouter();
   const token = useAuthStore((s) => s.token);
-  const seed = 37;
+  const seed = useMemo(() => Math.floor(Math.random() * 100), []);
 
   useEffect(() => {
     if (token) {
