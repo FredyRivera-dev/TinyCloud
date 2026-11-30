@@ -18,6 +18,7 @@ import (
 	"tinycloud/backend/internal/config"
 	"tinycloud/backend/internal/database"
 	"tinycloud/backend/internal/domains"
+	"tinycloud/backend/internal/github"
 	"tinycloud/backend/internal/hoststats"
 	"tinycloud/backend/internal/projects"
 	"tinycloud/backend/internal/secrets"
@@ -135,6 +136,14 @@ func main() {
 	tunnelManager := tunnel.NewManager(cfg.CloudflaredPath, logger)
 	defer tunnelManager.Close()
 
+	githubService := github.NewService(
+		github.NewStore(pool),
+		cipher,
+		cfg.GitHubAPIBaseURL,
+		cfg.GitHubWebBaseURL,
+		logger,
+	)
+
 	domainService := domains.NewService(
 		domains.NewStore(pool),
 		cloudflare.NewWithBaseURL(cfg.CloudflareAPIBaseURL, nil),
@@ -147,7 +156,7 @@ func main() {
 	go domainService.Reconcile(ctx)
 
 	authManager := auth.NewManager(cfg.JWTSecret, cfg.JWTExpiry)
-	handler := api.New(cfg, pool, userStore, projectStore, statsStore, domainService, authManager, logger)
+	handler := api.New(cfg, pool, userStore, projectStore, statsStore, domainService, githubService, authManager, logger)
 
 	server := &http.Server{
 		Addr:              net.JoinHostPort(cfg.Host, cfg.Port),

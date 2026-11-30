@@ -60,6 +60,16 @@ func (s *Server) handleUnlinkDomain(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	canonical, err := s.github.IsCanonicalDomain(r.Context(), id)
+	if err != nil {
+		s.logger.Error("check canonical domain failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal", "Internal server error")
+		return
+	}
+	if canonical {
+		writeError(w, http.StatusConflict, "domain_in_use", "This domain is used by the GitHub App. Remove the GitHub App configuration before unlinking it.")
+		return
+	}
 	if err := s.domains.Unlink(r.Context(), id); err != nil {
 		s.writeDomainError(w, err)
 		return

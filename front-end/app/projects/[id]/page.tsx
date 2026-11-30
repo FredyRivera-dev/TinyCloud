@@ -15,11 +15,14 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import {
   getProjectById,
+  getProjectSource,
   updateProject,
   validateDescription,
   validateProjectSlug,
   type Project,
+  type ProjectSource,
 } from "@/lib/api";
+import { ProjectSourceCard } from "@/components/github/ProjectSourceCard";
 import { Group, RefreshDouble, Trash } from "iconoir-react";
 
 const DeleteProjectDialog = dynamic(
@@ -49,6 +52,8 @@ export default function ProjectDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [source, setSource] = useState<ProjectSource | null>(null);
+  const [sourceLoading, setSourceLoading] = useState(true);
 
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
@@ -103,6 +108,38 @@ export default function ProjectDetailPage() {
       cancelled = true;
     };
   }, [projectId, token, syncForm]);
+
+  const loadSource = useCallback(async () => {
+    if (!token) return;
+    setSourceLoading(true);
+    try {
+      const data = await getProjectSource(projectId);
+      setSource(data.source);
+    } catch {
+      setSource(null);
+    } finally {
+      setSourceLoading(false);
+    }
+  }, [projectId, token]);
+
+  useEffect(() => {
+    if (!token || !project) return;
+    let cancelled = false;
+    async function load() {
+      try {
+        const data = await getProjectSource(projectId);
+        if (!cancelled) setSource(data.source);
+      } catch {
+        if (!cancelled) setSource(null);
+      } finally {
+        if (!cancelled) setSourceLoading(false);
+      }
+    }
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [token, project, projectId]);
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
@@ -226,6 +263,14 @@ export default function ProjectDetailPage() {
                 <p className="text-xs text-muted-foreground">Created {formatDate(project.created_at)}</p>
               </CardContent>
             </Card>
+
+            <ProjectSourceCard
+              projectId={project.id}
+              source={source}
+              loading={sourceLoading}
+              canManage={canManage}
+              onChanged={loadSource}
+            />
 
             {canManage && (
               <Card>

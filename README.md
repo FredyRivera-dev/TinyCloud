@@ -9,8 +9,9 @@ A mini-cloud for deploying your projects.
 TinyCloud is a small, self-hostable web app built around five things: **users**,
 **projects**, **project membership**, **host stats**, and optional **Cloudflare
 domains**. It is a Go API backed by Postgres with a Next.js frontend. This
-version intentionally leaves out instances, Docker orchestration, GitHub,
-Tailscale and deploy pipelines.
+version intentionally leaves out instances, Docker orchestration, Tailscale and
+deploy pipelines. A per-instance GitHub App can link repositories to projects;
+commit checks are placeholders until deployments exist.
 
 </div>
 
@@ -22,6 +23,10 @@ Tailscale and deploy pipelines.
 - Host-only stats (CPU, RAM, disk, uptime) sampled every 60 seconds, kept 90 days.
 - Optional Cloudflare domains: link one or more zones, share a tunnel per
   Cloudflare account, and see request, bandwidth and visit usage on the same page.
+- One GitHub App per instance, created through GitHub's manifest flow. Users
+  link their GitHub account from their profile, and admins or project owners
+  link a repository with `tinycloud.json` from the project page.
+- Placeholder check endpoints and disabled UI until deployments are added.
 - One frontend that works locally, on Vercel, and in a shared Docker instance.
 
 ## Repository layout
@@ -230,6 +235,47 @@ For local development, install `cloudflared` (or point `CLOUDFLARED_PATH` at it)
 and set `DOMAIN_MAIN_TARGET=http://localhost:3000`. The Docker API image already
 contains the connector.
 
+## GitHub App
+
+TinyCloud uses one GitHub App per instance. The admin creates it from
+`/admin/github` through GitHub's manifest flow, then users link their GitHub
+account from `/profile`. Account linking only grants repository access; it is
+not a sign-in method.
+
+### Requirements
+
+- At least one Cloudflare domain with a main route. The admin selects the
+  canonical domain when creating the App, and TinyCloud uses
+  `https://<main-hostname>` for the App URL, callbacks and webhook.
+- The public URL must be reachable by GitHub over HTTPS.
+- If Cloudflare Access protects the instance, bypass these paths:
+  `/api/webhooks/github`, `/api/github/manifest/callback` and
+  `/api/github/callback`. GitHub sends webhooks and redirects browsers there
+  without a Cloudflare session.
+
+### Create and install
+
+1. Sign in as an admin and open `/admin/github`.
+2. Select the canonical domain, the App owner (your account or an organization)
+   and optionally a name.
+3. Continue to GitHub, review the manifest and create the App. GitHub returns the
+   credentials to TinyCloud, where they are encrypted with `ENCRYPTION_KEY`.
+4. Open `/profile` and connect GitHub. Install the App on your account or
+   organization. Organization owners may need to approve an install request.
+5. In a project, an admin or the project owner opens the repository card and
+   links a branch. Only repositories with a valid `tinycloud.json` are listed.
+
+The App requests `checks: write`, `contents: read` and `metadata: read`. It
+subscribes to repository and push events. GitHub sends installation and
+installation repository events to every App automatically, so they are not
+listed in the manifest. Checks are not implemented yet: the check endpoints are
+placeholders and the UI button is disabled until deployments exist.
+
+Installation tokens are cached in memory only. Removing the App configuration
+from the danger zone deletes the encrypted credentials and repository links from
+TinyCloud, but does not delete the App on GitHub. The canonical domain cannot be
+unlinked while the App configuration exists.
+
 ## Docker
 
 ### Postgres only
@@ -312,11 +358,13 @@ Backend (`back-end/`):
 | `STATS_RETENTION_DAYS` | `90` | Host sample retention |
 | `HOST_PROC` | `/proc` | Path to host `/proc` |
 | `HOST_ROOT` | `/` | Path to host root filesystem |
-| `ENCRYPTION_KEY` | empty | Base64/hex 32-byte key for Cloudflare tokens |
+| `ENCRYPTION_KEY` | empty | Base64/hex 32-byte key for Cloudflare tokens and GitHub App credentials |
 | `CLOUDFLARED_PATH` | `cloudflared` | Connector binary path |
 | `DOMAIN_MAIN_TARGET` | `http://web:3000` | Ingress target for the main app |
 | `CLOUDFLARE_TUNNEL_NAME` | `tinycloud` | Shared tunnel name per account |
 | `CLOUDFLARE_API_BASE_URL` | `https://api.cloudflare.com/client/v4` | Advanced: API base URL override |
+| `GITHUB_API_BASE_URL` | `https://api.github.com` | Advanced: GitHub API base URL override |
+| `GITHUB_WEB_BASE_URL` | `https://github.com` | Advanced: GitHub web base URL override |
 | `PG_POOL_MAX` | `10` | Max Postgres connections |
 | `PG_POOL_MIN` | `2` | Warm Postgres connections |
 | `PG_POOL_MAX_LIFETIME` | `30m` | Connection max age |
@@ -359,7 +407,22 @@ All protected routes expect `Authorization: Bearer <token>`. Errors use
 | `GET` / `POST` | `/admin/domains` | admin |
 | `GET` | `/admin/domains/usage?days=` | admin |
 | `POST` | `/admin/domains/{id}/sync` | admin |
-| `DELETE` | `/admin/domains/{id}` | admin |
+| `DELETE` | `/admin/domains/{id}` | admin; blocked while the domain is the GitHub App canonical domain |
+| `GET` | `/admin/github` | admin |
+| `POST` | `/admin/github/manifest` | admin |
+| `POST` | `/admin/github/sync` | admin |
+| `DELETE` | `/admin/github` | admin |
+| `GET` | `/profile/github` | authenticated |
+| `GET` | `/profile/github/connect-url` | authenticated |
+| `GET` | `/github/manifest/callback` | public, single-use state |
+| `GET` | `/github/callback` | public, single-use state |
+| `POST` | `/webhooks/github` | public, HMAC signature |
+| `GET` | `/projects/{id}/source` | member / owner or admin |
+| `GET` | `/projects/{id}/source/repos` | owner or admin |
+| `GET` | `/projects/{id}/source/branches` | owner or admin |
+| `POST` / `DELETE` | `/projects/{id}/source` | owner or admin |
+| `GET` | `/projects/{id}/checks` | member / owner or admin; placeholder response |
+| `POST` | `/projects/{id}/source/check` | owner or admin; returns 501 until deployments exist |
 
 ## Development commands
 
@@ -383,3 +446,8 @@ make fmt      # gofmt
 - Passwords are hashed with bcrypt and JWTs expire after 24 hours.
 - Cloudflare API tokens are scoped, encrypted at rest and never returned by the
   API. Use a dedicated token per deployment rather than a global API key.
+- GitHub App credentials are encrypted with the same `ENCRYPTION_KEY`. Webhook
+  deliveries are verified with HMAC-SHA256, and installation tokens are cached
+  in memory only.
+- Bypass Cloudflare Access for the GitHub webhook and callback paths listed in
+  the GitHub App section, and keep the webhook secret only in TinyCloud.

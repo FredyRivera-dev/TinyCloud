@@ -227,6 +227,7 @@ export default function DomainsPage() {
   }, [token, role, days]);
 
   function handleDaysChange(value: string) {
+    if (value === days) return;
     setUsageLoading(true);
     setDays(value);
   }

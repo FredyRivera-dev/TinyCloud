@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { useAuthStore } from "@/lib/auth-store";
 import { cn } from "@/lib/utils";
 import { GraphUp, Cloud, Globe, Group, ArrowLeft, ViewGrid, User } from "iconoir-react";
+import { IoLogoGithub } from "react-icons/io";
 
 function linkClass(active: boolean) {
   return cn(
@@ -63,6 +64,12 @@ export function MobileNav({ open, onNavigate }: { open: boolean; onNavigate: () 
                 <Link href="/admin/domains" className={linkClass(pathname === "/admin/domains")}>
                   <Globe className="h-4 w-4" />
                   Domains
+                </Link>
+              )}
+              {isAdmin && (
+                <Link href="/admin/github" className={linkClass(pathname === "/admin/github")}>
+                  <IoLogoGithub className="h-4 w-4" />
+                  GitHub
                 </Link>
               )}
               {isAdmin && (

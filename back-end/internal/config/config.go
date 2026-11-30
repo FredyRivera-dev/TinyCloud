@@ -43,6 +43,8 @@ type Config struct {
 	DomainMainTarget     string
 	TunnelName           string
 	CloudflareAPIBaseURL string
+	GitHubAPIBaseURL     string
+	GitHubWebBaseURL     string
 
 	// Database pool tuning. The defaults are deliberately conservative: one
 	// API instance should not exhaust Postgres max_connections, while MinConns
@@ -77,6 +79,8 @@ func Load() (Config, error) {
 		DomainMainTarget:     env("DOMAIN_MAIN_TARGET", "http://web:3000"),
 		TunnelName:           env("CLOUDFLARE_TUNNEL_NAME", "tinycloud"),
 		CloudflareAPIBaseURL: env("CLOUDFLARE_API_BASE_URL", "https://api.cloudflare.com/client/v4"),
+		GitHubAPIBaseURL:     env("GITHUB_API_BASE_URL", "https://api.github.com"),
+		GitHubWebBaseURL:     env("GITHUB_WEB_BASE_URL", "https://github.com"),
 
 		DBPoolMax:               defaultPoolMax,
 		DBPoolMin:               defaultPoolMin,
@@ -112,6 +116,12 @@ func Load() (Config, error) {
 	}
 	if !strings.HasPrefix(cfg.CloudflareAPIBaseURL, "http://") && !strings.HasPrefix(cfg.CloudflareAPIBaseURL, "https://") {
 		return Config{}, fmt.Errorf("CLOUDFLARE_API_BASE_URL must start with http:// or https://")
+	}
+	if !strings.HasPrefix(cfg.GitHubAPIBaseURL, "http://") && !strings.HasPrefix(cfg.GitHubAPIBaseURL, "https://") {
+		return Config{}, fmt.Errorf("GITHUB_API_BASE_URL must start with http:// or https://")
+	}
+	if !strings.HasPrefix(cfg.GitHubWebBaseURL, "http://") && !strings.HasPrefix(cfg.GitHubWebBaseURL, "https://") {
+		return Config{}, fmt.Errorf("GITHUB_WEB_BASE_URL must start with http:// or https://")
 	}
 
 	interval, err := time.ParseDuration(env("STATS_INTERVAL", "60s"))

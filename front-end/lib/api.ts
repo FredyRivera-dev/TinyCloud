@@ -555,3 +555,262 @@ export async function getDomainUsage(days: number): Promise<DomainUsage> {
     "Failed to fetch domain usage",
   );
 }
+
+// --- GitHub ---
+
+export type GitHubDomainOption = {
+  id: string;
+  name: string;
+  hostname: string;
+};
+
+export type GitHubApp = {
+  app_id: number;
+  slug: string;
+  name: string;
+  owner_login: string;
+  owner_type: "User" | "Organization";
+  domain_id: string;
+  public_url: string;
+  client_id: string;
+  permissions?: Record<string, string>;
+  events?: string[];
+  webhook_verified_at?: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type GitHubInstallation = {
+  installation_id: number;
+  account_github_id: number;
+  account_login: string;
+  account_type: "User" | "Organization";
+  repository_selection: string;
+  suspended_at?: string;
+  deleted_at?: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type GitHubUser = {
+  user_id: string;
+  github_user_id: number;
+  login: string;
+  avatar_url: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type GitHubLinkedAccount = {
+  login: string;
+  type: "User" | "Organization";
+};
+
+export type GitHubProfileStatus = {
+  app_configured: boolean;
+  connected: boolean;
+  user?: GitHubUser;
+  accounts: GitHubLinkedAccount[];
+  installations: GitHubInstallation[];
+};
+
+export type GitHubRepo = {
+  repo_id: number;
+  full_name: string;
+  private: boolean;
+  default_branch: string;
+  config?: Record<string, unknown>;
+};
+
+export type GitHubBranch = {
+  name: string;
+  protected: boolean;
+};
+
+export type ProjectSourceStatus =
+  | "active"
+  | "suspended_install"
+  | "repo_removed"
+  | "branch_gone"
+  | "needs_reconnect";
+
+export type ProjectSource = {
+  project_id: string;
+  project_name?: string;
+  installation_id: number;
+  github_repo_id: number;
+  repo: string;
+  branch: string;
+  status: ProjectSourceStatus;
+  config?: Record<string, unknown>;
+  config_sha?: string;
+  created_by: string | null;
+  last_checked_at?: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type GitHubAdminStatus = {
+  domain_available: boolean;
+  app_configured: boolean;
+  app?: GitHubApp;
+  installations_count: number;
+  sources_count: number;
+  warnings: string[];
+};
+
+export type GitHubAdminOverview = {
+  status: GitHubAdminStatus;
+  domains: GitHubDomainOption[];
+  installations: GitHubInstallation[];
+  sources: ProjectSource[];
+};
+
+export type GitHubManifestResponse = {
+  action_url: string;
+  manifest: string;
+  state: string;
+};
+
+export async function getProfileGitHub(): Promise<GitHubProfileStatus> {
+  return apiFetch<GitHubProfileStatus>(
+    "/profile/github",
+    { headers: authHeaders() },
+    "Failed to load GitHub account",
+  );
+}
+
+export async function getGitHubConnectURL(): Promise<string> {
+  const res = await apiFetch<{ url: string }>(
+    "/profile/github/connect-url",
+    { headers: authHeaders() },
+    "Failed to start GitHub connection",
+  );
+  return res.url;
+}
+
+export async function getAdminGitHub(): Promise<GitHubAdminOverview> {
+  return apiFetch<GitHubAdminOverview>(
+    "/admin/github",
+    { headers: authHeaders() },
+    "Failed to load GitHub settings",
+  );
+}
+
+export async function createGitHubManifest(params: {
+  domain_id: string;
+  owner_type: "User" | "Organization";
+  owner_login?: string;
+  app_name?: string;
+  public?: boolean;
+}): Promise<GitHubManifestResponse> {
+  return apiFetch<GitHubManifestResponse>(
+    "/admin/github/manifest",
+    {
+      method: "POST",
+      headers: authHeaders(true),
+      body: JSON.stringify(params),
+    },
+    "Failed to start GitHub App creation",
+  );
+}
+
+export async function syncGitHub(): Promise<GitHubAdminOverview> {
+  return apiFetch<GitHubAdminOverview>(
+    "/admin/github/sync",
+    { method: "POST", headers: authHeaders() },
+    "Failed to sync GitHub installations",
+  );
+}
+
+export async function deleteGitHubApp(): Promise<void> {
+  return apiFetch<void>(
+    "/admin/github",
+    { method: "DELETE", headers: authHeaders() },
+    "Failed to remove the GitHub App",
+  );
+}
+
+export async function getProjectSource(
+  projectId: string,
+): Promise<{ source: ProjectSource | null }> {
+  return apiFetch<{ source: ProjectSource | null }>(
+    `/projects/${projectId}/source`,
+    { headers: authHeaders() },
+    "Failed to load project source",
+  );
+}
+
+export async function getProjectSourceRepos(
+  projectId: string,
+  installationId: number,
+): Promise<GitHubRepo[]> {
+  const res = await apiFetch<{ repositories: GitHubRepo[] }>(
+    `/projects/${projectId}/source/repos?installation_id=${installationId}`,
+    { headers: authHeaders() },
+    "Failed to load repositories",
+  );
+  return res.repositories;
+}
+
+export async function getProjectSourceBranches(
+  projectId: string,
+  installationId: number,
+  repo: string,
+): Promise<GitHubBranch[]> {
+  const query = new URLSearchParams({
+    installation_id: String(installationId),
+    repo,
+  });
+  const res = await apiFetch<{ branches: GitHubBranch[] }>(
+    `/projects/${projectId}/source/branches?${query.toString()}`,
+    { headers: authHeaders() },
+    "Failed to load branches",
+  );
+  return res.branches;
+}
+
+export async function linkProjectSource(
+  projectId: string,
+  params: { installation_id: number; repo: string; branch: string },
+): Promise<ProjectSource> {
+  return apiFetch<ProjectSource>(
+    `/projects/${projectId}/source`,
+    {
+      method: "POST",
+      headers: authHeaders(true),
+      body: JSON.stringify(params),
+    },
+    "Failed to link repository",
+  );
+}
+
+export async function unlinkProjectSource(projectId: string): Promise<void> {
+  return apiFetch<void>(
+    `/projects/${projectId}/source`,
+    { method: "DELETE", headers: authHeaders() },
+    "Failed to unlink repository",
+  );
+}
+
+export type ProjectChecks = {
+  available: boolean;
+  checks: unknown[];
+  message: string;
+};
+
+export async function getProjectChecks(projectId: string): Promise<ProjectChecks> {
+  return apiFetch<ProjectChecks>(
+    `/projects/${projectId}/checks`,
+    { headers: authHeaders() },
+    "Failed to load checks",
+  );
+}
+
+export async function requestProjectCheck(projectId: string): Promise<void> {
+  return apiFetch<void>(
+    `/projects/${projectId}/source/check`,
+    { method: "POST", headers: authHeaders() },
+    "Checks are not implemented yet",
+  );
+}

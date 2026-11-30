@@ -3,9 +3,11 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAuthStore } from "@/lib/auth-store";
-import { getMe, updateMe, validateUsername } from "@/lib/api";
+import { getMe, getProfileGitHub, updateMe, validateUsername, type GitHubProfileStatus } from "@/lib/api";
 import { AppSidebar } from "@/components/layout/AppSidebar";
 import { AppHeader } from "@/components/layout/AppHeader";
+import { GithubLinkedAccounts } from "@/components/github/GithubLinkedAccounts";
+import { GithubSection } from "@/components/github/GithubSection";
 import { UserAvatar } from "@/components/users/UserAvatar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -83,6 +85,8 @@ export default function ProfilePage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [github, setGithub] = useState<GitHubProfileStatus | null>(null);
+  const [githubLoading, setGithubLoading] = useState(true);
 
   useEffect(() => {
     if (token === null) {
@@ -106,6 +110,10 @@ export default function ProfilePage() {
       })
       .catch(() => router.replace("/login"))
       .finally(() => setLoading(false));
+    getProfileGitHub()
+      .then(setGithub)
+      .catch(() => setGithub(null))
+      .finally(() => setGithubLoading(false));
   }, [token, router, setProfile]);
 
   async function handleSubmit(e: React.FormEvent) {
@@ -180,6 +188,7 @@ export default function ProfilePage() {
                       @{username}
                       {email ? ` · ${email}` : ""}
                     </p>
+                    <GithubLinkedAccounts accounts={github?.accounts} className="mt-2" />
                   </div>
                 </div>
 
@@ -218,6 +227,8 @@ export default function ProfilePage() {
                     </Button>
                   </form>
                 </section>
+
+                <GithubSection status={github} loading={githubLoading} />
               </div>
             )}
           </div>
