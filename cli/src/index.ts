@@ -4,14 +4,19 @@ import path from "node:path";
 import { stdin, stdout } from "node:process";
 import { cancel, outro } from "@clack/prompts";
 import { CONFIG_FILENAME, CONFIG_VERSION, TinyCloudConfigSchema } from "./schema.js";
+import { findComposeFile } from "./compose.js";
 import { DOC_FORMATS, renderDocs } from "./docs.js";
 import { WizardCancelled, runWizard } from "./wizard.js";
 import { configPathFor, formatIssues, pathExists, writeConfig } from "./utils.js";
 
 async function runMinimal(rawDir: string, force: boolean): Promise<void> {
   const targetDir = path.resolve(rawDir);
+  const composeName = await findComposeFile(targetDir);
 
-  const parsed = TinyCloudConfigSchema.safeParse({ version: CONFIG_VERSION });
+  const parsed = TinyCloudConfigSchema.safeParse({
+    version: CONFIG_VERSION,
+    ...(composeName !== undefined ? { compose: composeName } : {}),
+  });
   if (!parsed.success) {
     throw new Error(`Invalid ${CONFIG_FILENAME}: ${formatIssues(parsed.error.issues)}`);
   }

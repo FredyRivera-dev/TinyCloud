@@ -4,6 +4,9 @@
 !.env.example
 node_modules/*
 
+# CLI build output
+dist/
+
 # Frontend build output and dependencies
 front-end/node_modules/
 front-end/.next/

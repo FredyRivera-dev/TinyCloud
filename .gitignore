@@ -21,6 +21,9 @@ back-end/tinycloud-api
 coverage.out
 *.test
 
+# CLI build output
+cli/dist/
+
 # Tooling caches
 .turbo/
 *.tsbuildinfo
