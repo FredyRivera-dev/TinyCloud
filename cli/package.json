@@ -1,7 +1,7 @@
 {
   "name": "tinycloud-cli",
   "version": "1.0.0",
-  "description": "Scaffold a TinyCloud project",
+  "description": "Generate, validate and inspect TinyCloud deployments",
   "main": "dist/index.js",
   "bin": {
     "tinycloud": "./dist/index.js"

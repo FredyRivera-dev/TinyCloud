@@ -1,8 +1,8 @@
 # TinyCloud CLI
 
-CLI to generate and document the `tinycloud.json` file used by TinyCloud.
+CLI to generate, validate and document the `tinycloud.json` file used by TinyCloud.
 
-`tinycloud.json` lives at the root of a repository, next to a Docker Compose file. It tells TinyCloud which compose services are web apps to expose on a domain, which ones are databases, and what resources and persistent volumes they use.
+`tinycloud.json` lives at the root of a repository, next to a Docker Compose file. It tells TinyCloud which compose services are web apps to expose on a domain, which ones are databases, and what resources and persistent volumes they use. The CLI can also validate the file against the compose, inspect the resulting deployment plan and list the environment variables that the TinyCloud UI must provide.
 
 ## Requirements
 
@@ -24,13 +24,14 @@ tinycloud --help
 
 Creates `tinycloud.json` in `dir`.
 
-- In a terminal, it runs an interactive wizard. It looks for a compose file (`docker-compose.yml`, `docker-compose.yaml`, `compose.yml` or `compose.yaml`), lists its services and asks, for each one, whether it is an `app`, a `database` or should be skipped. For apps it asks for domains and container ports, suggesting ports found in the compose file. It also offers the CPU and memory limits found in the compose file, and asks for a size and backup policy for each named volume mounted by the service. It warns when a database publishes ports or when a database image is treated as an app. It shows the result and asks for confirmation before writing.
+- In a terminal, it runs an interactive wizard. It looks for a compose file (`compose.yaml`, `compose.yml`, `docker-compose.yml` or `docker-compose.yaml`, in the same order as Compose), lists its services and asks, for each one, whether it is an `app`, a `database` or should be skipped. For apps it asks for domains and container ports, suggesting ports found in the compose file. It also offers the CPU and memory limits found in the compose file, and asks for a size and backup policy for each named volume mounted by the service. It warns when any service publishes host ports, when a database image is treated as an app, or when an ingress sidecar is treated as an app. It shows the result and asks for confirmation before writing.
 - With `--yes`, or when there is no TTY (CI, scripts, agents), it skips all prompts and writes a minimal file. If a compose file is present, its name is used.
 
 | Option | Description |
 | ------ | ----------- |
 | `-y, --yes` | Skip prompts and write a minimal `tinycloud.json` |
 | `--force` | Overwrite an existing `tinycloud.json` without asking |
+| `--compose <path>` | Use a compose file with another path, relative to the target directory |
 
 The minimal file looks like this:
 
@@ -41,6 +42,32 @@ The minimal file looks like this:
   "services": {}
 }
 ```
+
+### `tinycloud validate [dir]`
+
+Cross-checks `tinycloud.json` with the compose file. It validates the schema, the compose path, service names, named volumes, build contexts and Dockerfiles, `env_file` entries and required environment variables. It also warns about host ports, bind mounts, anonymous volumes, fixed names or subnets, Compose profiles, `include`/`extends` that cannot be expanded, build platforms and host-level container settings.
+
+| Option | Description |
+| ------ | ----------- |
+| `--json` | Print the full result as JSON |
+| `--strict` | Treat warnings as errors |
+| `--verbose` | Include informational diagnostics such as build or pull decisions |
+
+It exits with code `1` when the configuration is invalid, or when `--strict` is used and there are warnings.
+
+### `tinycloud inspect [dir]`
+
+Prints the resolved deployment plan: each service, whether it is built or pulled, its image, declared container ports, public route, host port mappings, resources, volumes, mounts, environment files and one-shot status. Use `--json` for the machine-readable version. It does not deploy anything.
+
+### `tinycloud env [dir]`
+
+Lists the environment variables the deployment needs, so they can be defined in the TinyCloud UI. It detects `${VAR}` references, pass-through names without a value, keys from `.env` and keys from `env_file`. It never prints values from `.env` or `env_file`. Formats:
+
+| Format | Description |
+| ------ | ----------- |
+| `--format text` | Required, locally provided and optional variables, defaults and sources (default) |
+| `--format json` | Machine-readable list |
+| `--format example` | Empty `KEY=` lines for required variables that are not already provided locally |
 
 ### `tinycloud docs`
 
@@ -82,7 +109,7 @@ The example is validated against the schema every time the command runs, so the 
 | Field | Type | Default | Description |
 | ----- | ---- | ------- | ----------- |
 | `version` | `2` | `2` | Config format version. Version `1` is still accepted for existing files |
-| `compose` | string | `docker-compose.yml` | Path to the compose file |
+| `compose` | string | first compose file found | Path to the compose file. When omitted, `compose.yaml`, `compose.yml`, `docker-compose.yml` or `docker-compose.yaml` is used, in that order. If none exists, `docker-compose.yml` is used |
 | `services` | object | `{}` | Services by compose service name |
 | `$schema` | string | none | Optional, for editor autocompletion only |
 
@@ -128,6 +155,17 @@ Cloudflare public hostnames carry HTTP and HTTPS, including WebSockets. They do 
 Do not publish database ports in the compose file. For remote access, run an admin UI as a separate `app` service, for example Adminer, pgAdmin, Mongo Express or RedisInsight, and protect it. A private tunnel or VPN is another option.
 
 Writing `expose` in a database service is rejected with an error that points to this rule.
+
+### Deployment contract
+
+- Deployments are triggered from GitHub changes. TinyCloud checks out the linked repository and branch and builds on the host.
+- Compose is the source of truth for images, build definitions, environment, healthchecks, `depends_on` and networks.
+- Services with `build:` are built with `docker compose build` before they start. The build context and Dockerfile must stay inside the repository. `tinycloud validate` checks both.
+- No host ports are used for public access. `ports:` is ignored by TinyCloud. `expose` is the only public route and it goes through the Cloudflare tunnel. Database ports are rejected because databases stay internal.
+- Environment values are defined in the TinyCloud UI, not in `tinycloud.json`. `tinycloud env` lists the names the compose file needs, including `${VAR}` references, pass-through names, `.env` and `env_file` entries.
+- Named volumes are the only persistent volumes with size and backup policy. Bind mounts and anonymous volumes are reported by `tinycloud validate`.
+- Services that disable restart are flagged as one-shot. The deployer must check the exit code of migrations and jobs separately.
+- `tinycloud.json` does not control the GitHub trigger, the build host or the tunnel. It only describes the services and their policies.
 
 ### Resources
 
@@ -176,27 +214,33 @@ A volume shared by several services is declared once, under one of the services 
 
 ### Not enforced by the schema
 
-These checks need the compose file or server-side context and are not part of the file validation:
+These checks need the compose file or server-side context. They are not part of the file schema, but `tinycloud validate` checks them when possible:
 
 - Each service key must exist in the compose file.
 - Each volume key must be a top-level named volume in the compose file and be mounted by that service.
 - A shared volume should be declared once, not under every service.
-- Database ports should not be published in the compose file. TinyCloud does not route them.
+- Compose `include` and `extends` are not expanded. `validate` reports what it cannot verify.
+- Compose override files such as `compose.override.yaml` are not merged. The `compose` path points to the one file that is analyzed and deployed.
+- Build contexts and Dockerfiles must stay inside the repository.
+- Database ports must not be published in the compose file. TinyCloud does not route them, and `validate` reports them as an error.
+- Host ports on app services are ignored. `validate` reports them as a warning.
 - Each domain must belong to a zone linked in TinyCloud.
 - Subdomains must be a single label, and `api`, `www`, `mail`, `smtp`, `imap`, `pop`, `ftp` and `admin` are reserved.
 - A domain must be unique across all projects, not only inside one file.
 - The compose path must stay inside the repository.
 
-Credentials must never be written in `tinycloud.json`.
+Credentials must never be written in `tinycloud.json`. Define values in the TinyCloud UI. `tinycloud env` lists the names the compose file needs.
 
 ## Wizard limitations
 
-- Compose files that rely on `include:`, `extends:` or `profiles` may show fewer services than they really define.
-- Database detection uses the image name. Images named `postgres`, `postgresql`, `postgis`, `pgvector`, `mysql`, `mysql-server`, `mariadb`, `mariadb-server`, `mongo`, `mongodb`, `mongodb-community-server`, `mongodb-enterprise-server`, `valkey`, `valkey-server`, `valkey-bundle`, `redis`, `redis-stack` or `redis-stack-server` are offered as `database`.
+- Compose files that rely on `include:`, `extends:`, `profiles` or override files may show fewer services than they really define.
+- Database detection uses the image name. Images named `postgres`, `postgresql`, `postgis`, `pgvector`, `mysql`, `mysql-server`, `mariadb`, `mariadb-server`, `mongo`, `mongodb`, `mongodb-community-server`, `mongodb-enterprise-server`, `valkey`, `valkey-server`, `valkey-bundle`, `redis`, `redis-stack` or `redis-stack-server` are offered as `database`. Other images can be classified manually by choosing `database` and a supported engine.
+- Ingress sidecars such as `cloudflared`, `tailscale`, `traefik`, `watchtower`, `certbot`, `autoheal` and `docker-socket-proxy` default to `skip`, because TinyCloud manages ingress.
 - Resource detection reads `deploy.resources.limits.cpus`, `deploy.resources.limits.memory`, `cpus`, `mem_limit` and `storage_opt.size`. Compose cannot express the size of a named volume, so the wizard suggests a default: 10 GiB for PostgreSQL, MySQL, MariaDB and MongoDB, 1 GiB for Redis and Valkey, and 1 GiB for app volumes. Every suggested value can be changed.
-- Named volume detection requires the volume to be declared under the top-level `volumes` key and mounted with short or long syntax. Bind mounts are ignored, and a shared volume is asked only once.
-- The wizard warns when a database image publishes container ports in Compose, or when a service that looks like a database is classified as an app. Database services never receive a domain.
-- The generated JSON Schema cannot express the version-gated `resources` and `volumes` rules, the non-empty object rule, the duplicate-domain rule or the shared-volume rule.
+- Named volume detection requires the volume to be declared under the top-level `volumes` key and mounted with short or long syntax. Bind mounts and anonymous volumes are reported, and a shared volume is asked only once.
+- The wizard warns when any service publishes host ports, when a database image is classified as an app, or when an ingress sidecar is treated as an app. Database services never receive a domain.
+- The wizard does not ask for environment values. `tinycloud env` lists the names for the TinyCloud UI.
+- The generated JSON Schema cannot express the version-gated `resources` and `volumes` rules, the non-empty object rule, the duplicate-domain rule or the shared-volume rule. `tinycloud validate` covers the compose-dependent rules.
 
 ## License
 

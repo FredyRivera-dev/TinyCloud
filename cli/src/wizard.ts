@@ -1,14 +1,21 @@
 import path from "node:path";
 import { confirm, intro, isCancel, log, note, select, text } from "@clack/prompts";
-import { findComposeFile, readComposeServices, type ComposeService } from "./compose.js";
+import {
+  describeHostPorts,
+  readComposeServices,
+  resolveComposeFile,
+  type ComposeService,
+} from "./compose.js";
 import {
   CONFIG_FILENAME,
   CONFIG_VERSION,
+  DATABASE_ENGINES,
   DEFAULT_COMPOSE_FILE,
   DomainSchema,
   PortSchema,
   ServiceNameSchema,
   TinyCloudConfigSchema,
+  type DatabaseEngine,
   type ResourcesConfig,
   type ServiceConfig,
   type TinyCloudConfig,
@@ -172,8 +179,8 @@ async function askResources(service: ComposeService): Promise<ResourcesConfig | 
   return Object.keys(resources).length > 0 ? resources : undefined;
 }
 
-function defaultVolumeSize(service: ComposeService): string {
-  switch (service.engine) {
+function defaultVolumeSize(engine: DatabaseEngine | undefined): string {
+  switch (engine) {
     case "postgres":
     case "mysql":
     case "mariadb":
@@ -190,6 +197,7 @@ function defaultVolumeSize(service: ComposeService): string {
 async function askVolumes(
   service: ComposeService,
   configured: Map<string, string>,
+  engine: DatabaseEngine | undefined = service.engine,
 ): Promise<VolumesConfig | undefined> {
   const volumes: VolumesConfig = {};
 
@@ -210,7 +218,7 @@ async function askVolumes(
     );
     if (!shouldConfigure) continue;
 
-    const suggested = defaultVolumeSize(service);
+    const suggested = defaultVolumeSize(engine);
     const sizeRaw = unwrap<string>(
       await text({
         message: `Size for volume "${name}"`,
@@ -225,7 +233,7 @@ async function askVolumes(
     const wantsBackup = unwrap<boolean>(
       await confirm({
         message: `Back up volume "${name}"?`,
-        initialValue: service.engine !== undefined,
+        initialValue: engine !== undefined,
       }),
     );
 
@@ -236,56 +244,123 @@ async function askVolumes(
   return Object.keys(volumes).length > 0 ? volumes : undefined;
 }
 
+function warnMounts(service: ComposeService): void {
+  for (const mount of service.mounts) {
+    if (mount.kind === "bind") {
+      log.warn(
+        `"${service.name}" uses the bind mount "${mount.source ?? "(unknown)"}". TinyCloud cannot size or back up bind mounts. Prefer a named volume.`,
+      );
+    } else if (mount.kind === "anonymous") {
+      log.warn(
+        `"${service.name}" uses the anonymous volume "${mount.target ?? "(unknown)"}". Use a named volume so TinyCloud can apply size and backup policy.`,
+      );
+    }
+  }
+}
+
+async function askDatabaseEngine(service: ComposeService): Promise<DatabaseEngine> {
+  return unwrap<DatabaseEngine>(
+    await select<DatabaseEngine>({
+      message: `Database engine for ${service.name}`,
+      options: DATABASE_ENGINES.map((engine) => ({ value: engine, label: engine })),
+      initialValue: "postgres",
+    }),
+  );
+}
+
 async function askService(
   service: ComposeService,
   used: Map<string, string>,
   volumeOwner: Map<string, string>,
 ): Promise<ServiceConfig | undefined> {
+  const source =
+    service.image ??
+    (service.build !== undefined ? `build ${service.build.context}` : "no image");
   const options: { value: Choice; label: string; hint?: string }[] = [
-    { value: "app", label: "app", hint: "can be exposed on a domain" },
+    {
+      value: "app",
+      label: "app",
+      hint:
+        service.isInfra && service.engine === undefined
+          ? "TinyCloud manages ingress; usually skip"
+          : "can be exposed on a domain",
+    },
+    {
+      value: "database",
+      label: "database",
+      hint: service.engine ?? "choose a supported engine",
+    },
+    {
+      value: "skip",
+      label: "skip",
+      hint:
+        service.isInfra && service.engine === undefined
+          ? "infrastructure sidecar, usually skipped"
+          : "not managed by TinyCloud",
+    },
   ];
-  if (service.engine !== undefined) {
-    options.push({ value: "database", label: "database", hint: service.engine });
-  }
-  options.push({
-    value: "skip",
-    label: "skip",
-    hint: "not managed by TinyCloud",
-  });
 
-  const initialValue: Choice = service.engine !== undefined ? "database" : "app";
+  const initialValue: Choice = service.isInfra
+    ? "skip"
+    : service.engine !== undefined
+      ? "database"
+      : "app";
 
   const choice = unwrap<Choice>(
     await select<Choice>({
-      message: `Service "${service.name}" (${service.image ?? "build"})`,
+      message: `Service "${service.name}" (${source})`,
       options,
       initialValue,
     }),
   );
 
-  if (choice === "skip") return undefined;
-
-  if (choice === "database" && service.engine !== undefined) {
-    if (service.publishedPorts.length > 0) {
+  if (choice === "skip") {
+    if (service.publishesHostPorts) {
       log.warn(
-        `"${service.name}" publishes container port(s) ${service.publishedPorts.join(", ")} to the host. Database services are internal; remove the ports mapping. Run "tinycloud docs" for details.`,
+        `"${service.name}" publishes ${describeHostPorts(service)} to the host. TinyCloud ignores host ports.`,
       );
     }
+    warnMounts(service);
+    return undefined;
+  }
+
+  if (choice === "database") {
+    const engine = service.engine ?? (await askDatabaseEngine(service));
+    if (service.engine === undefined) {
+      log.info(`Using ${engine} for a service whose image was not detected as a database.`);
+    }
+    if (service.publishesHostPorts) {
+      log.warn(
+        `"${service.name}" publishes ${describeHostPorts(service)} to the host. Database services are internal; remove the ports mapping. Run "tinycloud docs" for details.`,
+      );
+    }
+    warnMounts(service);
     const resources = await askResources(service);
-    const volumes = await askVolumes(service, volumeOwner);
+    const volumes = await askVolumes(service, volumeOwner, engine);
     return {
       type: "database",
-      engine: service.engine,
+      engine,
       ...(resources !== undefined ? { resources } : {}),
       ...(volumes !== undefined ? { volumes } : {}),
     };
   }
 
+  if (service.publishesHostPorts) {
+    log.warn(
+      `"${service.name}" publishes ${describeHostPorts(service)} to the host. TinyCloud ignores host ports and only routes expose through the tunnel. Remove the ports mapping.`,
+    );
+  }
   if (service.engine !== undefined) {
     log.warn(
       `"${service.name}" looks like a ${service.engine} database and will not serve HTTP. Use a separate admin app for remote access.`,
     );
   }
+  if (service.isInfra) {
+    log.warn(
+      `"${service.name}" looks like an ingress or infrastructure sidecar. TinyCloud manages ingress itself.`,
+    );
+  }
+  warnMounts(service);
 
   const wantsDomain = unwrap<boolean>(
     await confirm({
@@ -308,6 +383,7 @@ async function askService(
 export async function runWizard(
   dirArg: string | undefined,
   force: boolean,
+  composeOption?: string,
 ): Promise<WizardResult> {
   intro("tinycloud init");
 
@@ -332,7 +408,7 @@ export async function runWizard(
     if (!overwrite) throw new WizardCancelled();
   }
 
-  const composeName = await findComposeFile(targetDir);
+  const composeName = await resolveComposeFile(targetDir, composeOption);
   const services: Record<string, ServiceConfig> = {};
 
   if (composeName === undefined) {

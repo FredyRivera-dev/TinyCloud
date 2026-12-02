@@ -44,11 +44,17 @@ PURPOSE
   ${CONFIG_FILENAME} lives at the repository root next to a Docker Compose file.
   It tells TinyCloud which compose services are web apps to expose on a domain,
   which ones are databases, and what resources and persistent volumes they use.
+  Use "tinycloud validate" to cross-check it with the compose file, "tinycloud
+  inspect" to see the resolved plan and "tinycloud env" to list the variables
+  the TinyCloud UI must provide.
 
 TOP-LEVEL FIELDS
   version   number, 1 or 2. Optional, defaults to ${CONFIG_VERSION}.
             Version 1 is legacy and does not accept resources or volumes.
-  compose   string, path to the compose file. Default "${DEFAULT_COMPOSE_FILE}".
+  compose   string, path to the compose file. When omitted, the first default
+            file found is used, in the same order as Compose: compose.yaml,
+            compose.yml, docker-compose.yml, docker-compose.yaml. If none
+            exists, the value is docker-compose.yml.
   services  object. Keys are compose service names. Default {}.
   $schema   string, optional, only for editor autocompletion.
 
@@ -85,6 +91,26 @@ DATABASES ARE PRIVATE
   private tunnel or VPN. Public raw TCP would require Spectrum, which TinyCloud
   does not support.
 
+DEPLOYMENT CONTRACT
+  - Deployments are triggered from GitHub changes. TinyCloud checks out the
+    linked repository and branch and builds on the host.
+  - Compose is the source of truth for images, build definitions, environment,
+    healthchecks, depends_on and networks.
+  - Services with build are built with docker compose build before start. The
+    build context and Dockerfile must stay inside the repository.
+  - No host ports. ports is ignored for public access. expose is the only
+    public route and it goes through the Cloudflare tunnel. Databases never
+    publish ports.
+  - Environment values are defined in the TinyCloud UI, not in this file. Run
+    "tinycloud env" to list the required names. It detects \${VAR} references,
+    pass-through names, .env and env_file entries.
+  - Named volumes are the only persistent volumes with size and backup policy.
+    Bind mounts and anonymous volumes are reported by "tinycloud validate".
+  - Services with restart disabled are flagged as one-shot. The deployer must
+    check the exit code of migrations and jobs separately.
+  - This file does not control the GitHub trigger, the build host or the
+    tunnel. It only describes the services and their policies.
+
 COMMON FIELDS (VERSION 2)
   resources
     object, optional. Explicit limits for the service container.
@@ -113,19 +139,25 @@ RULES ENFORCED BY THE SCHEMA
   - A domain can appear only once per file.
   - Domains are lowercase.
 
-NOT ENFORCED BY THE SCHEMA (TinyCloud may reject these elsewhere)
+NOT ENFORCED BY THE SCHEMA (checked by validate or TinyCloud when possible)
   - Each service key must match a service name in the compose file.
   - Each volume key must be a top-level named volume in the compose file and
     be mounted by that service. Bind mounts are not named volumes.
   - A shared volume should be declared once, not under every service.
-  - Database ports should not be published in the compose file. TinyCloud does
-    not route them.
+  - Build contexts and Dockerfiles must stay inside the repository.
+  - include and extends are not expanded by the CLI. validate reports what it
+    cannot verify instead of silently ignoring it.
+  - Compose override files are not merged. The compose path points to the one
+    file that is analyzed and deployed.
+  - Database ports must not be published in the compose file. TinyCloud does
+    not route them, and validate reports them as an error.
+  - Host ports on app services are ignored. validate reports them as a warning.
   - Each domain must belong to a zone linked in TinyCloud.
   - Subdomains are a single label, and api, www, mail, smtp, imap, pop, ftp
     and admin are reserved.
   - A domain must be unique across all projects, not only inside one file.
   - The compose path must stay inside the repository.
-  - Credentials never go in this file.
+  - Credentials never go in this file. Define values in the TinyCloud UI.
 
 EXAMPLE
 ${example}
@@ -147,6 +179,17 @@ HOW TO WRITE ONE
 COMMANDS
   tinycloud init [dir]                 interactive wizard
   tinycloud init [dir] --yes           minimal file, no prompts
+  tinycloud init [dir] --force         overwrite an existing file
+  tinycloud init [dir] --compose <p>   use a compose file with another path
+  tinycloud validate [dir]             check schema, compose and build paths
+  tinycloud validate [dir] --strict    treat warnings as errors
+  tinycloud validate [dir] --json      machine-readable result
+  tinycloud validate [dir] --verbose   include informational diagnostics
+  tinycloud inspect [dir]              show the resolved deployment plan
+  tinycloud inspect [dir] --json       machine-readable plan
+  tinycloud env [dir]                  list variables for the TinyCloud UI
+  tinycloud env [dir] --format json    machine-readable variable list
+  tinycloud env [dir] --format example  empty KEY= lines for required names
   tinycloud docs                       this text
   tinycloud docs --format example      valid example only
   tinycloud docs --format json-schema  JSON Schema (draft 2020-12). It does

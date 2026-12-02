@@ -17,6 +17,34 @@ export function configPathFor(targetDir: string): string {
   return path.join(targetDir, CONFIG_FILENAME);
 }
 
+export function toPosixPath(value: string): string {
+  return value.split(path.sep).join("/");
+}
+
+export function isInside(root: string, candidate: string): boolean {
+  const relative = path.relative(root, candidate);
+  return (
+    relative === "" ||
+    (!relative.startsWith(`..${path.sep}`) &&
+      relative !== ".." &&
+      !path.isAbsolute(relative))
+  );
+}
+
+export function isSafeRelativePath(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed === "" || trimmed.includes("\0")) return false;
+  if (
+    path.isAbsolute(trimmed) ||
+    /^[\\/]/.test(trimmed) ||
+    /^[A-Za-z]:[\\/]/.test(trimmed) ||
+    trimmed.startsWith("~")
+  ) {
+    return false;
+  }
+  return trimmed.replaceAll("\\", "/").split("/").every((part) => part !== "..");
+}
+
 interface DisplayIssue {
   code?: string;
   path: readonly PropertyKey[];
