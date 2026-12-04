@@ -8,24 +8,28 @@ import (
 
 	"tinycloud/backend/internal/auth"
 	"tinycloud/backend/internal/config"
+	"tinycloud/backend/internal/deployments"
 	"tinycloud/backend/internal/domains"
 	"tinycloud/backend/internal/github"
 	"tinycloud/backend/internal/hoststats"
 	"tinycloud/backend/internal/projects"
+	"tinycloud/backend/internal/secrets"
 	"tinycloud/backend/internal/users"
 )
 
 type Server struct {
-	cfg      config.Config
-	db       *pgxpool.Pool
-	users    *users.Store
-	projects *projects.Store
-	stats    *hoststats.Store
-	domains  *domains.Service
-	github   *github.Service
-	auth     *auth.Manager
-	logger   *slog.Logger
-	mux      *http.ServeMux
+	cfg         config.Config
+	db          *pgxpool.Pool
+	users       *users.Store
+	projects    *projects.Store
+	stats       *hoststats.Store
+	domains     *domains.Service
+	github      *github.Service
+	deployments *deployments.Store
+	cipher      *secrets.Cipher
+	auth        *auth.Manager
+	logger      *slog.Logger
+	mux         *http.ServeMux
 }
 
 func New(
@@ -36,19 +40,23 @@ func New(
 	statsStore *hoststats.Store,
 	domainService *domains.Service,
 	githubService *github.Service,
+	deploymentStore *deployments.Store,
+	cipher *secrets.Cipher,
 	authManager *auth.Manager,
 	logger *slog.Logger,
 ) *Server {
 	s := &Server{
-		cfg:      cfg,
-		db:       db,
-		users:    userStore,
-		projects: projectStore,
-		stats:    statsStore,
-		domains:  domainService,
-		github:   githubService,
-		auth:     authManager,
-		logger:   logger,
+		cfg:         cfg,
+		db:          db,
+		users:       userStore,
+		projects:    projectStore,
+		stats:       statsStore,
+		domains:     domainService,
+		github:      githubService,
+		deployments: deploymentStore,
+		cipher:      cipher,
+		auth:        authManager,
+		logger:      logger,
 	}
 	s.routes()
 	return s
@@ -111,6 +119,25 @@ func (s *Server) routes() {
 	mux.Handle("DELETE /projects/{id}/source", s.requireAuth(http.HandlerFunc(s.handleUnlinkProjectSource)))
 	mux.Handle("GET /projects/{id}/checks", s.requireAuth(http.HandlerFunc(s.handleProjectChecks)))
 	mux.Handle("POST /projects/{id}/source/check", s.requireAuth(http.HandlerFunc(s.handleProjectSourceCheck)))
+
+	mux.Handle("POST /projects/{id}/deployments", s.requireAuth(http.HandlerFunc(s.handleCreateDeployment)))
+	mux.Handle("GET /projects/{id}/deployments", s.requireAuth(http.HandlerFunc(s.handleListDeployments)))
+	mux.Handle("GET /projects/{id}/changes", s.requireAuth(http.HandlerFunc(s.handleProjectChanges)))
+	mux.Handle("GET /projects/{id}/env", s.requireAuth(http.HandlerFunc(s.handleListEnv)))
+	mux.Handle("PUT /projects/{id}/env/{name}", s.requireAuth(http.HandlerFunc(s.handleSetEnv)))
+	mux.Handle("DELETE /projects/{id}/env/{name}", s.requireAuth(http.HandlerFunc(s.handleDeleteEnv)))
+	mux.Handle("GET /projects/{id}/stats", s.requireAuth(http.HandlerFunc(s.handleProjectStats)))
+	mux.Handle("GET /deployments/{id}", s.requireAuth(http.HandlerFunc(s.handleGetDeployment)))
+	mux.Handle("GET /deployments/{id}/events", s.requireAuth(http.HandlerFunc(s.handleDeploymentEvents)))
+	mux.Handle("POST /deployments/{id}/cancel", s.requireAuth(http.HandlerFunc(s.handleCancelDeployment)))
+	mux.Handle("POST /deployments/{id}/confirm", s.requireAuth(http.HandlerFunc(s.handleConfirmDeployment)))
+	mux.Handle("POST /deployments/{id}/rollback", s.requireAuth(http.HandlerFunc(s.handleRollbackDeployment)))
+
+	mux.HandleFunc("GET /internal/connectors", s.requireDeployer(s.handleInternalConnectors))
+	mux.HandleFunc("GET /internal/deployments/{id}/source", s.requireDeployer(s.handleInternalDeploymentSource))
+	mux.HandleFunc("POST /internal/deployments/{id}/env", s.requireDeployer(s.handleInternalDeploymentEnv))
+	mux.HandleFunc("POST /internal/deployments/{id}/routes", s.requireDeployer(s.handleInternalDeploymentRoutes))
+	mux.HandleFunc("POST /internal/deployments/{id}/github-status", s.requireDeployer(s.handleInternalGitHubStatus))
 
 	s.mux = mux
 }

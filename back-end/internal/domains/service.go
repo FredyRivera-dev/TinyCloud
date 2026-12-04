@@ -33,20 +33,15 @@ type ConnectorStatus struct {
 	Error     string     `json:"error,omitempty"`
 }
 
-type Connector interface {
-	Ensure(accountID, tunnelID, token string) error
-	Stop(accountID string)
-	Status(accountID string) ConnectorStatus
-}
-
 type Service struct {
-	store      *Store
-	cf         *cloudflare.Client
-	cipher     *secrets.Cipher
-	connector  Connector
-	mainTarget string
-	tunnelName string
-	logger     *slog.Logger
+	store           *Store
+	cf              *cloudflare.Client
+	cipher          *secrets.Cipher
+	mainTarget      string
+	tunnelName      string
+	ingressNetwork  string
+	platformNetwork string
+	logger          *slog.Logger
 
 	mu sync.Mutex
 
@@ -107,20 +102,22 @@ func NewService(
 	store *Store,
 	cf *cloudflare.Client,
 	cipher *secrets.Cipher,
-	connector Connector,
 	mainTarget string,
 	tunnelName string,
+	ingressNetwork string,
+	platformNetwork string,
 	logger *slog.Logger,
 ) *Service {
 	return &Service{
-		store:      store,
-		cf:         cf,
-		cipher:     cipher,
-		connector:  connector,
-		mainTarget: mainTarget,
-		tunnelName: tunnelName,
-		logger:     logger,
-		usageCache: make(map[int]usageCacheEntry),
+		store:           store,
+		cf:              cf,
+		cipher:          cipher,
+		mainTarget:      mainTarget,
+		tunnelName:      tunnelName,
+		ingressNetwork:  ingressNetwork,
+		platformNetwork: platformNetwork,
+		logger:          logger,
+		usageCache:      make(map[int]usageCacheEntry),
 	}
 }
 
@@ -130,7 +127,10 @@ func (s *Service) List(ctx context.Context) ([]Account, error) {
 		return nil, err
 	}
 	for i := range accounts {
-		accounts[i].Connector = s.connector.Status(accounts[i].ID)
+		status, err := s.store.ConnectorStatus(ctx, accounts[i].ID)
+		if err == nil {
+			accounts[i].Connector = status
+		}
 	}
 	return accounts, nil
 }
@@ -287,7 +287,7 @@ func (s *Service) Link(ctx context.Context, params LinkParams) (LinkResult, erro
 	if err != nil {
 		return LinkResult{}, err
 	}
-	refreshed.Connector = s.connector.Status(refreshed.ID)
+	refreshed.Connector, _ = s.store.ConnectorStatus(ctx, refreshed.ID)
 	domain, _ = findDomain(refreshed, domain.ID)
 	s.logger.Info("domain linked", "domain", zone.Name, "hostname", hostname, "account_id", account.ID)
 	return LinkResult{Account: refreshed, Domain: domain, Warnings: warnings}, nil
@@ -319,7 +319,7 @@ func (s *Service) Sync(ctx context.Context, domainID string) (LinkResult, error)
 	if err != nil {
 		return LinkResult{}, err
 	}
-	refreshed.Connector = s.connector.Status(refreshed.ID)
+	refreshed.Connector, _ = s.store.ConnectorStatus(ctx, refreshed.ID)
 	domain, _ = findDomain(refreshed, domainID)
 	return LinkResult{Account: refreshed, Domain: domain, Warnings: warnings}, nil
 }
@@ -342,9 +342,7 @@ func (s *Service) Unlink(ctx context.Context, domainID string) error {
 	}
 
 	lastDomain := len(account.Domains) == 1
-	if lastDomain {
-		s.connector.Stop(account.ID)
-	} else {
+	if !lastDomain {
 		if err := s.cf.PutIngress(ctx, token, account.CFAccountID, account.TunnelID, ingressRules(account, domain.ID)); err != nil {
 			return err
 		}
@@ -387,7 +385,8 @@ func (s *Service) Unlink(ctx context.Context, domainID string) error {
 }
 
 // Reconcile repairs Cloudflare state after a restart: it re-applies ingress,
-// re-points DNS records at the stored tunnel and starts the connectors.
+// re-points DNS records at the stored tunnel and applies ingress. Connectors
+// are reconciled by the deployer from connector_instances and Cloudflare.
 func (s *Service) Reconcile(ctx context.Context) {
 	accounts, err := s.store.List(ctx)
 	if err != nil {
@@ -480,16 +479,7 @@ func (s *Service) syncAccount(ctx context.Context, account Account, token string
 		}
 	}
 
-	tunnelToken, err := s.cf.TunnelToken(ctx, token, account.CFAccountID, tunnel.ID)
-	if err != nil {
-		return nil, err
-	}
-	warnings := make([]string, 0)
-	if err := s.connector.Ensure(account.ID, tunnel.ID, tunnelToken); err != nil {
-		warnings = append(warnings,
-			"Cloudflare is configured, but the local cloudflared connector is not running: "+err.Error())
-	}
-	return warnings, nil
+	return []string{}, nil
 }
 
 func (s *Service) resolveZone(ctx context.Context, tokenInput, domainName string) (cloudflare.Zone, string, bool, error) {
@@ -692,6 +682,9 @@ func ingressRules(account Account, excludeDomainID string) []cloudflare.IngressR
 			continue
 		}
 		for _, route := range domain.Routes {
+			if route.State == "removing" {
+				continue
+			}
 			rules = append(rules, cloudflare.IngressRule{
 				Hostname: route.Hostname,
 				Service:  route.Target,

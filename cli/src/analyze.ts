@@ -15,6 +15,7 @@ import {
   type ComposeService,
 } from "./compose.js";
 import { analyzeEnvironment, type EnvironmentAnalysis } from "./env.js";
+import { resolveComposeDocument } from "./system.js";
 import {
   configPathFor,
   formatIssues,
@@ -23,6 +24,10 @@ import {
   pathExists,
   toPosixPath,
 } from "./utils.js";
+
+export interface AnalyzeOptions {
+  resolve?: boolean;
+}
 
 export type DiagnosticLevel = "error" | "warning" | "info";
 
@@ -567,7 +572,10 @@ function inspectServiceSecurity(
   }
 }
 
-export async function analyzeProject(rootDir: string): Promise<ProjectAnalysis> {
+export async function analyzeProject(
+  rootDir: string,
+  options: AnalyzeOptions = {},
+): Promise<ProjectAnalysis> {
   const root = path.resolve(rootDir);
   const configPath = configPathFor(root);
   const diagnostics: Diagnostic[] = [];
@@ -691,19 +699,55 @@ export async function analyzeProject(rootDir: string): Promise<ProjectAnalysis> 
     return finish(config, undefined, emptyEnvironment);
   }
 
-  let document: ComposeDocument;
-  try {
-    document = await readComposeDocument(composeAbsolute);
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    push(diagnostics, "error", "compose.parse", `could not read ${config.compose}: ${reason}`);
-    return finish(config, undefined, emptyEnvironment);
+  let document: ComposeDocument | undefined;
+  let composeDir = path.dirname(composeAbsolute);
+  let resolvedModel = false;
+
+  if (options.resolve === true) {
+    const resolution = await resolveComposeDocument(root, config.compose);
+    if (resolution.status === "resolved" && resolution.document !== undefined) {
+      document = resolution.document;
+      composeDir = root;
+      resolvedModel = true;
+      push(
+        diagnostics,
+        "info",
+        "compose.resolved",
+        `compose: ${resolution.detail}. include, extends, profiles and override files are applied.`,
+        "compose",
+      );
+    } else if (resolution.status === "unavailable") {
+      push(
+        diagnostics,
+        "warning",
+        "compose.resolve_unavailable",
+        `compose: ${resolution.detail}. Falling back to static parsing; include, extends and profiles cannot be verified.`,
+        "compose",
+      );
+    } else {
+      push(
+        diagnostics,
+        "error",
+        "compose.resolve_failed",
+        `compose: ${resolution.detail}`,
+        "compose",
+      );
+    }
+  }
+
+  if (document === undefined) {
+    try {
+      document = await readComposeDocument(composeAbsolute);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      push(diagnostics, "error", "compose.parse", `could not read ${config.compose}: ${reason}`);
+      return finish(config, undefined, emptyEnvironment);
+    }
   }
 
   const composePath = toPosixPath(path.relative(root, composeAbsolute));
-  const composeDir = path.dirname(composeAbsolute);
 
-  if (document.name !== undefined) {
+  if (!resolvedModel && document.name !== undefined) {
     push(
       diagnostics,
       "warning",
@@ -730,7 +774,7 @@ export async function analyzeProject(rootDir: string): Promise<ProjectAnalysis> 
         `compose.volumes.${name}: external volume is shared outside the deployment.`,
       );
     }
-    if (definition.name !== undefined) {
+    if (!resolvedModel && definition.name !== undefined) {
       push(
         diagnostics,
         "warning",
@@ -756,7 +800,7 @@ export async function analyzeProject(rootDir: string): Promise<ProjectAnalysis> 
         `compose.networks.${name}: fixed IPAM subnet can collide with another project.`,
       );
     }
-    if (definition.name !== undefined) {
+    if (!resolvedModel && definition.name !== undefined) {
       push(
         diagnostics,
         "warning",

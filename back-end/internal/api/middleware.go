@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"net/http"
 	"strings"
 	"time"
@@ -60,10 +61,49 @@ func (s *Server) requireAdmin(next http.Handler) http.Handler {
 	}))
 }
 
+// requireDeployer authenticates the private control channel used by the
+// deployer container. The token is never accepted from a browser.
+func (s *Server) requireDeployer(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		expected := strings.TrimSpace(s.cfg.DeployerToken)
+		if expected == "" {
+			writeError(w, http.StatusServiceUnavailable, "deployer_disabled", "The deployer control channel is not configured")
+			return
+		}
+		header := r.Header.Get("Authorization")
+		token := ""
+		if strings.HasPrefix(header, "Bearer ") {
+			token = strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+		}
+		if token == "" {
+			token = strings.TrimSpace(r.Header.Get("X-Deployer-Token"))
+		}
+		if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(expected)) != 1 {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid deployer token")
+			return
+		}
+		next(w, r)
+	}
+}
+
 // timeout bounds every request. Database calls use the request context, so a
 // slow query is cancelled and its pooled connection is returned promptly.
 func (s *Server) timeout(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/events") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/internal/") {
+			// Route reconciliation talks to Cloudflare and can legitimately
+			// exceed the browser request budget. The deployer client times out
+			// at 60s, so allow this internal call to finish.
+			ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+			defer cancel()
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(100 * time.Second))
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
 		next.ServeHTTP(w, r.WithContext(ctx))
@@ -81,7 +121,7 @@ func (s *Server) cors(next http.Handler) http.Handler {
 		if origin != "" && allowed[origin] {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
 			w.Header().Set("Access-Control-Max-Age", "86400")
 		}
@@ -97,6 +137,10 @@ type statusWriter struct {
 	http.ResponseWriter
 	status int
 	bytes  int
+}
+
+func (w *statusWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
 }
 
 func (w *statusWriter) WriteHeader(status int) {

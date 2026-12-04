@@ -45,8 +45,9 @@ PURPOSE
   It tells TinyCloud which compose services are web apps to expose on a domain,
   which ones are databases, and what resources and persistent volumes they use.
   Use "tinycloud validate" to cross-check it with the compose file, "tinycloud
-  inspect" to see the resolved plan and "tinycloud env" to list the variables
-  the TinyCloud UI must provide.
+  inspect" to see the resolved plan, "tinycloud env" to list the variables the
+  TinyCloud UI must provide and "tinycloud diff" to review changes against a
+  previous deployment. "tinycloud doctor" checks the host and Docker.
 
 TOP-LEVEL FIELDS
   version   number, 1 or 2. Optional, defaults to ${CONFIG_VERSION}.
@@ -145,10 +146,16 @@ NOT ENFORCED BY THE SCHEMA (checked by validate or TinyCloud when possible)
     be mounted by that service. Bind mounts are not named volumes.
   - A shared volume should be declared once, not under every service.
   - Build contexts and Dockerfiles must stay inside the repository.
-  - include and extends are not expanded by the CLI. validate reports what it
-    cannot verify instead of silently ignoring it.
-  - Compose override files are not merged. The compose path points to the one
-    file that is analyzed and deployed.
+  - include and extends are not expanded by the default parser. Use
+    "validate --resolve" to expand them with docker compose config. Without
+    --resolve, validate reports what it cannot verify instead of silently
+    ignoring it.
+  - Compose override files are not merged by the default parser. --resolve
+    applies the standard override file next to the compose file.
+  - --resolve uses docker compose config with --no-interpolate,
+    --no-path-resolution and --no-env-resolution, so it never needs or prints
+    environment values. If Docker is missing, the CLI falls back to the static
+    parser and warns.
   - Database ports must not be published in the compose file. TinyCloud does
     not route them, and validate reports them as an error.
   - Host ports on app services are ignored. validate reports them as a warning.
@@ -158,6 +165,25 @@ NOT ENFORCED BY THE SCHEMA (checked by validate or TinyCloud when possible)
   - A domain must be unique across all projects, not only inside one file.
   - The compose path must stay inside the repository.
   - Credentials never go in this file. Define values in the TinyCloud UI.
+
+BASELINE CHANGES
+  "tinycloud diff [dir] --baseline <path>" compares the current policy and
+  compose plan against a previous tinycloud.json, an inspect snapshot or a
+  project directory. Every change is classified as:
+    safe     applied without confirmation
+    confirm  requires explicit owner or admin confirmation
+    blocked  rejected until the project changes or a separate prune action runs
+  Main rules:
+    - add a domain, service, volume or backup: safe
+    - remove a domain, shrink resources or a volume, disable backups: confirm
+    - change a service type or database engine, remove a volume policy: blocked
+    - move a domain or volume to another service: confirmation or safe,
+      depending on whether traffic changes
+    - change the compose path or build definition: safe, the model is revalidated
+  "tinycloud validate --baseline" applies the same policy to the normal report.
+  "tinycloud diff" exits 1 when a blocked change exists. With --strict it also
+  exits 1 when a confirmation change exists. The deployer re-runs the same
+  policy on the server; the CLI only reports it earlier.
 
 EXAMPLE
 ${example}
@@ -182,20 +208,38 @@ COMMANDS
   tinycloud init [dir] --force         overwrite an existing file
   tinycloud init [dir] --compose <p>   use a compose file with another path
   tinycloud validate [dir]             check schema, compose and build paths
-  tinycloud validate [dir] --strict    treat warnings as errors
+  tinycloud validate [dir] --strict    treat warnings and confirmation changes as errors
   tinycloud validate [dir] --json      machine-readable result
   tinycloud validate [dir] --verbose   include informational diagnostics
+  tinycloud validate [dir] --resolve   resolve include, extends, profiles and
+                                       overrides with docker compose config
+  tinycloud validate [dir] --baseline <path>
+                                       apply the change policy from a baseline
   tinycloud inspect [dir]              show the resolved deployment plan
   tinycloud inspect [dir] --json       machine-readable plan
+  tinycloud inspect [dir] --resolve    inspect the model Compose actually builds
+  tinycloud diff [dir] --baseline <path>
+                                       classify changes as safe, confirm or blocked
+  tinycloud diff [dir] --format json   machine-readable change plan
+  tinycloud doctor [dir]               check Node, Docker, Compose, the daemon,
+                                       host ports and the resolved project
+  tinycloud doctor [dir] --json        machine-readable readiness report
+  tinycloud doctor [dir] --no-resolve  skip docker compose config
   tinycloud env [dir]                  list variables for the TinyCloud UI
   tinycloud env [dir] --format json    machine-readable variable list
   tinycloud env [dir] --format example  empty KEY= lines for required names
+  tinycloud env [dir] --resolve        include variables from Compose includes
+  tinycloud env [dir] --check <file>   verify required names without printing values
+  tinycloud env [dir] --check <file> --strict
+                                       fail when a required value is empty
   tinycloud docs                       this text
   tinycloud docs --format example      valid example only
   tinycloud docs --format json-schema  JSON Schema (draft 2020-12). It does
                                        not include the version-gated fields,
                                        the empty-object rule, the duplicate-
                                        domain rule or the shared-volume rule.
+  Exit codes: 0 success, 1 invalid project, blocked change or failed doctor
+  check. Commands that print JSON include schemaVersion and command fields.
 `;
 }
 

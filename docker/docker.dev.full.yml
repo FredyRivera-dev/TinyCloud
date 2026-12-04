@@ -21,6 +21,7 @@ services:
     build:
       context: ../back-end
       dockerfile: Dockerfile
+      target: api
     container_name: tinycloud-dev-api
     restart: unless-stopped
     environment:
@@ -40,13 +41,19 @@ services:
       HOST_ROOT: /host
       PG_POOL_MAX: ${PG_POOL_MAX:-10}
       PG_POOL_MIN: ${PG_POOL_MIN:-2}
-      # Cloudflare domains: the API starts one cloudflared child per account.
+      # Cloudflare domains: the deployer owns the per-account connectors.
       # Set ENCRYPTION_KEY in .env before relying on stored API tokens; when it
       # is empty the API derives a key from JWT_SECRET.
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
-      CLOUDFLARED_PATH: /usr/local/bin/cloudflared
       DOMAIN_MAIN_TARGET: http://web:3000
       CLOUDFLARE_TUNNEL_NAME: ${CLOUDFLARE_TUNNEL_NAME:-tinycloud}
+      CONNECTOR_INGRESS_NETWORK: tinycloud-ingress
+      # Connector-only network that reaches the TinyCloud web app for the main
+      # domain route. Project networks are added per account.
+      CONNECTOR_PLATFORM_NETWORK: tinycloud-core
+      # Shared secret for the private deployer control channel. Change it in
+      # .env together with the deployer service below.
+      DEPLOYER_TOKEN: ${DEPLOYER_TOKEN:-dev-only-deployer-token-change-me-please}
     stop_grace_period: 30s
     ports:
       # Debug only: keep the API private to the host.
@@ -57,6 +64,44 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    networks:
+      - default
+
+  deployer:
+    build:
+      context: ../back-end
+      dockerfile: Dockerfile
+      target: deployer
+    container_name: tinycloud-dev-deployer
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://tinycloud:tinycloud@db:5432/tinycloud?sslmode=disable
+      API_INTERNAL_URL: http://api:5950
+      DEPLOYER_TOKEN: ${DEPLOYER_TOKEN:-dev-only-deployer-token-change-me-please}
+      CONNECTOR_INGRESS_NETWORK: tinycloud-ingress
+      # Connector-only network that reaches the TinyCloud web app for the main
+      # domain route. Project networks are added per account.
+      CONNECTOR_PLATFORM_NETWORK: tinycloud-core
+      CLOUDFLARED_IMAGE: ${CLOUDFLARED_IMAGE:-cloudflare/cloudflared:2026.10.3}
+      DEPLOYER_WORK_DIR: /var/lib/tinycloud/deployer
+      DEPLOYER_PROBE: ${DEPLOYER_PROBE:-true}
+      DEPLOYER_LEASE_TTL: ${DEPLOYER_LEASE_TTL:-2m}
+      DEPLOYER_HEARTBEAT: ${DEPLOYER_HEARTBEAT:-20s}
+      DEPLOYER_POLL_INTERVAL: ${DEPLOYER_POLL_INTERVAL:-5s}
+      DEPLOYER_STATS_INTERVAL: ${DEPLOYER_STATS_INTERVAL:-30s}
+      DEPLOYER_RETENTION_DAYS: ${DEPLOYER_RETENTION_DAYS:-90}
+      COMPOSE_DISABLE_ENV_FILE: "1"
+    stop_grace_period: 30s
+    volumes:
+      # The deployer is the only container allowed to control Docker. A
+      # deployment checkout is bind-free but its build needs the daemon.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - tinycloud-dev-deployer-work:/var/lib/tinycloud/deployer
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - default
 
   web:
     build:
@@ -73,6 +118,18 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    networks:
+      - default
 
 volumes:
   tinycloud-dev-full-db-data:
+  tinycloud-dev-deployer-work:
+
+networks:
+  default:
+    name: tinycloud-core
+  # Platform ingress network shared by all per-account connectors. Project
+  # networks are created by the deployer as tc-<slug>-net.
+  tinycloud-ingress:
+    name: tinycloud-ingress
+    driver: bridge

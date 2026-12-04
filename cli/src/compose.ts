@@ -633,9 +633,10 @@ export function describeHostPorts(service: ComposeService): string {
   return parts.length > 0 ? parts.join(" and ") : "host port mappings";
 }
 
-export async function readComposeDocument(filePath: string): Promise<ComposeDocument> {
-  const raw = await readFile(filePath, "utf8");
-  const parsed = parse(raw, { merge: true });
+export function composeDocumentFromRaw(
+  parsed: unknown,
+  filePath: string,
+): ComposeDocument {
   const document = asRecord(parsed);
   if (document === undefined) {
     throw new Error("compose file is not a YAML mapping");
@@ -658,6 +659,12 @@ export async function readComposeDocument(filePath: string): Promise<ComposeDocu
     networks: extractNetworkDefinitions(document),
     raw: document,
   };
+}
+
+export async function readComposeDocument(filePath: string): Promise<ComposeDocument> {
+  const raw = await readFile(filePath, "utf8");
+  const parsed = parse(raw, { merge: true });
+  return composeDocumentFromRaw(parsed, filePath);
 }
 
 export async function readComposeServices(filePath: string): Promise<ComposeService[]> {

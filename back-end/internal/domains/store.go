@@ -44,13 +44,17 @@ type Domain struct {
 }
 
 type Route struct {
-	ID          string    `json:"id"`
-	DomainID    string    `json:"domain_id"`
-	Hostname    string    `json:"hostname"`
-	Kind        string    `json:"kind"`
-	Target      string    `json:"target"`
-	DNSRecordID string    `json:"dns_record_id"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID           string    `json:"id"`
+	DomainID     string    `json:"domain_id"`
+	Hostname     string    `json:"hostname"`
+	Kind         string    `json:"kind"`
+	Target       string    `json:"target"`
+	DNSRecordID  string    `json:"dns_record_id"`
+	ProjectID    string    `json:"project_id,omitempty"`
+	DeploymentID string    `json:"deployment_id,omitempty"`
+	Service      string    `json:"service,omitempty"`
+	State        string    `json:"state"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 type Store struct {
@@ -118,7 +122,7 @@ func (s *Store) List(ctx context.Context) ([]Account, error) {
 	}
 
 	routeRows, err := s.db.Query(ctx, `
-		SELECT id, domain_id, hostname, kind, target, dns_record_id, created_at
+		SELECT id, domain_id, hostname, kind, target, dns_record_id, COALESCE(project_id::text, ''), COALESCE(deployment_id::text, ''), service, state, created_at
 		FROM domain_routes
 		ORDER BY lower(hostname)`)
 	if err != nil {
@@ -130,7 +134,8 @@ func (s *Store) List(ctx context.Context) ([]Account, error) {
 		var route Route
 		if err := routeRows.Scan(
 			&route.ID, &route.DomainID, &route.Hostname, &route.Kind,
-			&route.Target, &route.DNSRecordID, &route.CreatedAt,
+			&route.Target, &route.DNSRecordID, &route.ProjectID, &route.DeploymentID,
+			&route.Service, &route.State, &route.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -217,7 +222,7 @@ func (s *Store) loadAccountTree(ctx context.Context, account *Account) error {
 	}
 
 	routeRows, err := s.db.Query(ctx, `
-		SELECT r.id, r.domain_id, r.hostname, r.kind, r.target, r.dns_record_id, r.created_at
+		SELECT r.id, r.domain_id, r.hostname, r.kind, r.target, r.dns_record_id, COALESCE(r.project_id::text, ''), COALESCE(r.deployment_id::text, ''), r.service, r.state, r.created_at
 		FROM domain_routes r
 		JOIN domains d ON d.id = r.domain_id
 		WHERE d.account_id = $1
@@ -231,7 +236,8 @@ func (s *Store) loadAccountTree(ctx context.Context, account *Account) error {
 		var route Route
 		if err := routeRows.Scan(
 			&route.ID, &route.DomainID, &route.Hostname, &route.Kind,
-			&route.Target, &route.DNSRecordID, &route.CreatedAt,
+			&route.Target, &route.DNSRecordID, &route.ProjectID, &route.DeploymentID,
+			&route.Service, &route.State, &route.CreatedAt,
 		); err != nil {
 			return err
 		}
@@ -256,7 +262,7 @@ func (s *Store) DomainByID(ctx context.Context, id string) (Domain, error) {
 	}
 	domain.Routes = make([]Route, 0)
 	rows, err := s.db.Query(ctx, `
-		SELECT id, domain_id, hostname, kind, target, dns_record_id, created_at
+		SELECT id, domain_id, hostname, kind, target, dns_record_id, COALESCE(project_id::text, ''), COALESCE(deployment_id::text, ''), service, state, created_at
 		FROM domain_routes WHERE domain_id = $1
 		ORDER BY lower(hostname)`, id)
 	if err != nil {
@@ -267,7 +273,8 @@ func (s *Store) DomainByID(ctx context.Context, id string) (Domain, error) {
 		var route Route
 		if err := rows.Scan(
 			&route.ID, &route.DomainID, &route.Hostname, &route.Kind,
-			&route.Target, &route.DNSRecordID, &route.CreatedAt,
+			&route.Target, &route.DNSRecordID, &route.ProjectID, &route.DeploymentID,
+			&route.Service, &route.State, &route.CreatedAt,
 		); err != nil {
 			return Domain{}, err
 		}
@@ -437,4 +444,150 @@ func mapDomainConstraint(err error) error {
 	default:
 		return fmt.Errorf("unique constraint %s: %w", pgErr.ConstraintName, err)
 	}
+}
+
+func (s *Store) RouteByHostname(ctx context.Context, hostname string) (Route, error) {
+	var route Route
+	err := s.db.QueryRow(ctx, `
+		SELECT id, domain_id, hostname, kind, target, dns_record_id,
+		       COALESCE(project_id::text, ''), COALESCE(deployment_id::text, ''),
+		       service, state, created_at
+		FROM domain_routes
+		WHERE lower(hostname) = lower($1)`, hostname,
+	).Scan(
+		&route.ID, &route.DomainID, &route.Hostname, &route.Kind,
+		&route.Target, &route.DNSRecordID, &route.ProjectID, &route.DeploymentID,
+		&route.Service, &route.State, &route.CreatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Route{}, ErrNotFound
+	}
+	return route, err
+}
+
+func (s *Store) CreateServiceRoute(ctx context.Context, domainID, projectID, deploymentID, hostname, service, target string) (Route, error) {
+	route := Route{
+		ID:           uuid.NewString(),
+		DomainID:     domainID,
+		Hostname:     hostname,
+		Kind:         "service",
+		Target:       target,
+		ProjectID:    projectID,
+		DeploymentID: deploymentID,
+		Service:      service,
+		State:        "pending",
+	}
+	err := s.db.QueryRow(ctx, `
+		INSERT INTO domain_routes
+			(id, domain_id, hostname, kind, target, project_id, deployment_id, service, state)
+		VALUES ($1, $2, $3, 'service', $4, $5, $6, $7, 'pending')
+		RETURNING created_at`,
+		route.ID, route.DomainID, route.Hostname, route.Target, route.ProjectID,
+		route.DeploymentID, route.Service,
+	).Scan(&route.CreatedAt)
+	if err != nil {
+		return Route{}, mapDomainConstraint(err)
+	}
+	return route, nil
+}
+
+func (s *Store) UpdateServiceRoute(ctx context.Context, routeID, projectID, deploymentID, service, target string) error {
+	tag, err := s.db.Exec(ctx, `
+		UPDATE domain_routes SET
+			project_id = $2,
+			deployment_id = $3,
+			service = $4,
+			target = $5,
+			kind = 'service',
+			state = 'pending',
+			updated_at = now()
+		WHERE id = $1`, routeID, projectID, deploymentID, service, target)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) SetRouteState(ctx context.Context, routeID, state string) error {
+	_, err := s.db.Exec(ctx, `
+		UPDATE domain_routes SET state = $2, updated_at = now() WHERE id = $1`,
+		routeID, state)
+	return err
+}
+
+func (s *Store) ProjectRoutes(ctx context.Context, projectID string) ([]Route, error) {
+	rows, err := s.db.Query(ctx, `
+		SELECT id, domain_id, hostname, kind, target, dns_record_id,
+		       COALESCE(project_id::text, ''), COALESCE(deployment_id::text, ''),
+		       service, state, created_at
+		FROM domain_routes
+		WHERE project_id = $1
+		ORDER BY lower(hostname)`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Route, 0)
+	for rows.Next() {
+		var route Route
+		if err := rows.Scan(
+			&route.ID, &route.DomainID, &route.Hostname, &route.Kind,
+			&route.Target, &route.DNSRecordID, &route.ProjectID, &route.DeploymentID,
+			&route.Service, &route.State, &route.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, route)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteRoute(ctx context.Context, routeID string) error {
+	_, err := s.db.Exec(ctx, `DELETE FROM domain_routes WHERE id = $1`, routeID)
+	return err
+}
+
+func (s *Store) ProjectSlugsForAccount(ctx context.Context, accountID string) ([]string, error) {
+	rows, err := s.db.Query(ctx, `
+		SELECT DISTINCT p.slug
+		FROM domain_routes r
+		JOIN domains d ON d.id = r.domain_id
+		JOIN projects p ON p.id = r.project_id
+		WHERE d.account_id = $1 AND p.deleted_at IS NULL
+		ORDER BY p.slug`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]string, 0)
+	for rows.Next() {
+		var slug string
+		if err := rows.Scan(&slug); err != nil {
+			return nil, err
+		}
+		out = append(out, slug)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ConnectorStatus(ctx context.Context, accountID string) (ConnectorStatus, error) {
+	var state, message string
+	var startedAt *time.Time
+	err := s.db.QueryRow(ctx, `
+		SELECT state, error, started_at FROM connector_instances WHERE account_id = $1`,
+		accountID).Scan(&state, &message, &startedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ConnectorStatus{}, nil
+	}
+	if err != nil {
+		return ConnectorStatus{}, err
+	}
+	return ConnectorStatus{
+		Running:   state == "running",
+		StartedAt: startedAt,
+		Error:     message,
+	}, nil
 }

@@ -2,11 +2,12 @@
 
 CLI to generate, validate and document the `tinycloud.json` file used by TinyCloud.
 
-`tinycloud.json` lives at the root of a repository, next to a Docker Compose file. It tells TinyCloud which compose services are web apps to expose on a domain, which ones are databases, and what resources and persistent volumes they use. The CLI can also validate the file against the compose, inspect the resulting deployment plan and list the environment variables that the TinyCloud UI must provide.
+`tinycloud.json` lives at the root of a repository, next to a Docker Compose file. It tells TinyCloud which compose services are web apps to expose on a domain, which ones are databases, and what resources and persistent volumes they use. The CLI can validate the file against the compose, resolve the model Compose actually builds, inspect the deployment plan, compare changes against a previous deployment and list the environment variables that the TinyCloud UI must provide.
 
 ## Requirements
 
 - Node.js 20 or newer
+- Docker with the Compose plugin is optional for static validation, and required for `--resolve` and for a full `tinycloud doctor` report.
 
 ## Development
 
@@ -50,14 +51,64 @@ Cross-checks `tinycloud.json` with the compose file. It validates the schema, th
 | Option | Description |
 | ------ | ----------- |
 | `--json` | Print the full result as JSON |
-| `--strict` | Treat warnings as errors |
+| `--strict` | Treat warnings and confirmation changes as errors |
 | `--verbose` | Include informational diagnostics such as build or pull decisions |
+| `--resolve` | Resolve `include`, `extends`, profiles and override files with `docker compose config` |
+| `--baseline <path>` | Compare against a previous `tinycloud.json`, an `inspect --json` snapshot or a project directory |
 
-It exits with code `1` when the configuration is invalid, or when `--strict` is used and there are warnings.
+It exits with code `1` when the configuration is invalid, when the baseline comparison has blocked changes, or when `--strict` is used and there are warnings or confirmation changes.
+
+`--resolve` runs `docker compose config` with `--no-interpolate`, `--no-path-resolution` and `--no-env-resolution`, enables every profile for the check and applies the standard override file next to the compose file. It resolves the model the deployer will use without requiring or printing environment values. If Docker or the Compose plugin is missing, the CLI falls back to static parsing and adds a warning.
 
 ### `tinycloud inspect [dir]`
 
-Prints the resolved deployment plan: each service, whether it is built or pulled, its image, declared container ports, public route, host port mappings, resources, volumes, mounts, environment files and one-shot status. Use `--json` for the machine-readable version. It does not deploy anything.
+Prints the resolved deployment plan: each service, whether it is built or pulled, its image, declared container ports, public route, host port mappings, resources, volumes, mounts, environment files and one-shot status. Use `--json` for the machine-readable version and `--resolve` to inspect the model Compose actually builds, including `include`, `extends`, profiles and override files. It does not deploy anything.
+
+### `tinycloud diff [dir] --baseline <path>`
+
+Compares the current project against a baseline and classifies every change:
+
+| Severity | Meaning |
+| -------- | ------- |
+| `safe` | Applied without confirmation |
+| `confirm` | Requires explicit owner or admin confirmation |
+| `blocked` | Rejected until the project changes or a separate prune action runs |
+
+The baseline can be:
+
+- A previous `tinycloud.json`.
+- A JSON snapshot produced by `tinycloud inspect --json`.
+- A project directory. This is the most complete option because it compares the compose model too.
+
+```sh
+tinycloud diff . --baseline ../previous-release
+tinycloud diff . --baseline tinycloud.prod.json --format json
+```
+
+| Option | Description |
+| ------ | ----------- |
+| `--baseline <path>` | Baseline file or directory, required |
+| `--format text\|json` | Output format, default `text` |
+| `--resolve` | Resolve the current and baseline compose models with Docker Compose |
+| `--strict` | Exit `1` when confirmation changes exist, not only blocked changes |
+
+It exits with code `1` when the current project is invalid or a blocked change exists. The deployer applies the same policy on the server; the CLI only reports it earlier.
+
+Without `--resolve`, a project that uses `include` or `extends` has an incomplete compose model. The diff still compares policy, but skips compose-level changes such as images and build definitions, and says so in the notes.
+
+### `tinycloud doctor [dir]`
+
+Checks deployment readiness:
+
+- Node.js version.
+- Docker CLI and Compose plugin.
+- Docker daemon reachability.
+- Compose model resolution.
+- `tinycloud.json` and compose validation.
+- Host ports published by the project.
+- Required environment variable names.
+
+`--json` prints the machine-readable report. `--no-resolve` skips `docker compose config`. It exits with code `1` when a check fails, or when `--strict` is used and there are warnings.
 
 ### `tinycloud env [dir]`
 
@@ -68,6 +119,21 @@ Lists the environment variables the deployment needs, so they can be defined in 
 | `--format text` | Required, locally provided and optional variables, defaults and sources (default) |
 | `--format json` | Machine-readable list |
 | `--format example` | Empty `KEY=` lines for required variables that are not already provided locally |
+
+`--resolve` uses the resolved compose model, so variables from `include` and `extends` are included.
+
+`--check <file>` validates a candidate env file without printing its values. The path is relative to the project directory. It reports:
+
+- `ok`: the required variable has a non-empty value.
+- `empty`: the variable exists but is empty. This is a warning unless `--strict` is used.
+- `missing`: the variable is not in the file. The command exits `1`.
+
+```sh
+tinycloud env . --check .env.production
+tinycloud env . --check .env.production --format json
+```
+
+`--format example` cannot be combined with `--check`.
 
 ### `tinycloud docs`
 
@@ -80,6 +146,19 @@ Prints the `tinycloud.json` reference as plain text, without colors or prompts. 
 | `--format json-schema` | JSON Schema generated from the validation schema |
 
 The example is validated against the schema every time the command runs, so the documentation cannot drift into an invalid example.
+
+### JSON output
+
+Every machine-readable output includes `schemaVersion` and `command`:
+
+- `validate --json`: `command: "validate"`, plus `baseline`, `changes` and `changeCounts` when `--baseline` is used.
+- `inspect --json`: `command: "inspect"`.
+- `diff --format json`: `command: "diff"`, `changes`, `changeCounts`, `blocked` and `requiresConfirmation`.
+- `doctor --json`: `command: "doctor"`, `checks` and `counts`.
+- `env --format json`: `command: "env"`, `requirements` and `files`.
+- `env --check --format json`: `command: "env-check"`, `checks` and `counts`.
+
+The CLI never prints environment values in any of these outputs. This contract is shared with the server-side deployer so the UI and CI can read the same diagnostics.
 
 ## `tinycloud.json` reference
 
@@ -167,6 +246,33 @@ Writing `expose` in a database service is rejected with an error that points to 
 - Services that disable restart are flagged as one-shot. The deployer must check the exit code of migrations and jobs separately.
 - `tinycloud.json` does not control the GitHub trigger, the build host or the tunnel. It only describes the services and their policies.
 
+### Change policy
+
+`tinycloud diff` and `tinycloud validate --baseline` compare the project against the last known configuration and classify changes with the same policy the deployer uses:
+
+| Change | Severity |
+| ------ | -------- |
+| Add a domain, service, volume or backup | `safe` |
+| Move a volume to another service | `safe` |
+| Raise CPU, memory or volume size | `safe` |
+| Change the compose path or build definition | `safe`, the model is revalidated |
+| Remove a domain | `confirm` |
+| Change the port behind an existing domain | `confirm` |
+| Move a domain to another service | `confirm` |
+| Lower CPU, memory or volume size | `confirm` |
+| Disable backups | `confirm` |
+| Remove a service from `tinycloud.json` | `confirm` |
+| Remove a service from the compose model | `confirm` |
+| Change a service type (`app` to `database` or the reverse) | `blocked` |
+| Change the database engine | `blocked` |
+| Remove a volume policy | `blocked` |
+
+`confirm` changes need an explicit owner or admin decision before the deployer applies them. `blocked` changes require editing the project or running a separate action such as a volume prune with `allowDataLoss`.
+
+When a domain moves, the deployer creates and verifies the new route before removing the old one. When a domain is removed, the old route stays until it is confirmed. A typo or a merge does not take production down by itself.
+
+The CLI is not the authority. The deployer re-runs the same comparison on the server because repository contents and the UI state can change between validation and deployment.
+
 ### Resources
 
 `resources` is optional and available in version `2`. It sets explicit limits for the service container.
@@ -219,8 +325,8 @@ These checks need the compose file or server-side context. They are not part of 
 - Each service key must exist in the compose file.
 - Each volume key must be a top-level named volume in the compose file and be mounted by that service.
 - A shared volume should be declared once, not under every service.
-- Compose `include` and `extends` are not expanded. `validate` reports what it cannot verify.
-- Compose override files such as `compose.override.yaml` are not merged. The `compose` path points to the one file that is analyzed and deployed.
+- Compose `include` and `extends` are not expanded by the default parser. Use `--resolve` to expand them with `docker compose config`; otherwise `validate` reports what it cannot verify.
+- Compose override files such as `compose.override.yaml` are not merged by the default parser. `--resolve` applies the standard override file next to the compose file.
 - Build contexts and Dockerfiles must stay inside the repository.
 - Database ports must not be published in the compose file. TinyCloud does not route them, and `validate` reports them as an error.
 - Host ports on app services are ignored. `validate` reports them as a warning.

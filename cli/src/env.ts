@@ -3,6 +3,70 @@ import { readFile, realpath } from "node:fs/promises";
 import type { ComposeService } from "./compose.js";
 import { isInside, pathExists } from "./utils.js";
 
+export interface EnvCheckEntry {
+  name: string;
+  status: "ok" | "empty" | "missing";
+  providedBy: string[];
+}
+
+export interface EnvCheckCounts {
+  ok: number;
+  empty: number;
+  missing: number;
+}
+
+export interface EnvCheckReport {
+  schemaVersion: 1;
+  command: "env-check";
+  root: string;
+  file: string;
+  fileExists: boolean;
+  checks: EnvCheckEntry[];
+  counts: EnvCheckCounts;
+  valid: boolean;
+}
+
+export async function checkEnvironmentFile(
+  rootDir: string,
+  requirements: readonly EnvironmentRequirement[],
+  rawFile: string,
+  strict: boolean,
+): Promise<EnvCheckReport> {
+  const root = path.resolve(rootDir);
+  const file = path.isAbsolute(rawFile) ? rawFile : path.resolve(root, rawFile);
+  const exists = await pathExists(file);
+  const values = exists ? await readFile(file, "utf8").then(parseEnvFile).catch(() => undefined) : undefined;
+
+  const required = requirements
+    .filter((entry) => entry.required)
+    .sort((left, right) => left.name.localeCompare(right.name));
+
+  const checks: EnvCheckEntry[] = [];
+  const counts: EnvCheckCounts = { ok: 0, empty: 0, missing: 0 };
+  for (const requirement of required) {
+    const value = values?.get(requirement.name);
+    const status: EnvCheckEntry["status"] =
+      value === undefined ? "missing" : value === "" ? "empty" : "ok";
+    counts[status] += 1;
+    checks.push({
+      name: requirement.name,
+      status,
+      providedBy: [...requirement.providedBy],
+    });
+  }
+
+  return {
+    schemaVersion: 1,
+    command: "env-check",
+    root,
+    file,
+    fileExists: exists,
+    checks,
+    counts,
+    valid: counts.missing === 0 && (!strict || counts.empty === 0),
+  };
+}
+
 export interface EnvironmentRequirement {
   name: string;
   required: boolean;

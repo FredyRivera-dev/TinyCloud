@@ -17,38 +17,14 @@ import (
 	"tinycloud/backend/internal/cloudflare"
 	"tinycloud/backend/internal/config"
 	"tinycloud/backend/internal/database"
+	"tinycloud/backend/internal/deployments"
 	"tinycloud/backend/internal/domains"
 	"tinycloud/backend/internal/github"
 	"tinycloud/backend/internal/hoststats"
 	"tinycloud/backend/internal/projects"
 	"tinycloud/backend/internal/secrets"
-	"tinycloud/backend/internal/tunnel"
 	"tinycloud/backend/internal/users"
 )
-
-// connectorAdapter converts the tunnel manager's status into the shape the
-// domain service exposes to the API. It keeps the domains package independent
-// from the process supervisor.
-type connectorAdapter struct {
-	manager *tunnel.Manager
-}
-
-func (a connectorAdapter) Ensure(accountID, tunnelID, token string) error {
-	return a.manager.Ensure(accountID, tunnelID, token)
-}
-
-func (a connectorAdapter) Stop(accountID string) {
-	a.manager.Stop(accountID)
-}
-
-func (a connectorAdapter) Status(accountID string) domains.ConnectorStatus {
-	status := a.manager.Status(accountID)
-	return domains.ConnectorStatus{
-		Running:   status.Running,
-		StartedAt: status.StartedAt,
-		Error:     status.Error,
-	}
-}
 
 func main() {
 	cfg, err := config.Load()
@@ -133,9 +109,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	tunnelManager := tunnel.NewManager(cfg.CloudflaredPath, logger)
-	defer tunnelManager.Close()
-
 	githubService := github.NewService(
 		github.NewStore(pool),
 		cipher,
@@ -148,22 +121,24 @@ func main() {
 		domains.NewStore(pool),
 		cloudflare.NewWithBaseURL(cfg.CloudflareAPIBaseURL, nil),
 		cipher,
-		connectorAdapter{manager: tunnelManager},
 		cfg.DomainMainTarget,
 		cfg.TunnelName,
+		cfg.ConnectorIngressNetwork,
+		cfg.ConnectorPlatformNetwork,
 		logger,
 	)
 	go domainService.Reconcile(ctx)
 
+	deploymentStore := deployments.NewStore(pool)
 	authManager := auth.NewManager(cfg.JWTSecret, cfg.JWTExpiry)
-	handler := api.New(cfg, pool, userStore, projectStore, statsStore, domainService, githubService, authManager, logger)
+	handler := api.New(cfg, pool, userStore, projectStore, statsStore, domainService, githubService, deploymentStore, cipher, authManager, logger)
 
 	server := &http.Server{
 		Addr:              net.JoinHostPort(cfg.Host, cfg.Port),
 		Handler:           handler.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		WriteTimeout:      120 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 

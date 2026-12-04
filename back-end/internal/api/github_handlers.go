@@ -1,12 +1,14 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"tinycloud/backend/internal/deployments"
 	"tinycloud/backend/internal/github"
 	"tinycloud/backend/internal/projects"
 )
@@ -227,7 +229,41 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "Could not process webhook")
 		return
 	}
+	if event == "push" {
+		s.enqueuePushDeployment(r, body)
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// enqueuePushDeployment turns a verified push into a queued deployment. The
+// deployer still fetches and re-validates the exact commit.
+func (s *Server) enqueuePushDeployment(r *http.Request, body []byte) {
+	var payload struct {
+		Ref        string `json:"ref"`
+		After      string `json:"after"`
+		Repository *struct {
+			ID int64 `json:"id"`
+		} `json:"repository"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil || payload.Repository == nil {
+		return
+	}
+	if !strings.HasPrefix(payload.Ref, "refs/heads/") || payload.After == "" {
+		return
+	}
+	branch := strings.TrimPrefix(payload.Ref, "refs/heads/")
+	deployment, ok, err := s.deployments.EnqueuePush(r.Context(), payload.Repository.ID, branch, payload.After)
+	if err != nil {
+		s.logger.Error("enqueue push deployment failed", "error", err, "repo_id", payload.Repository.ID, "branch", branch)
+		return
+	}
+	if !ok {
+		return
+	}
+	if err := s.github.CommitStatus(r.Context(), deployment.ProjectID, deployment.CommitSHA, "pending", "TinyCloud deployment queued"); err != nil {
+		s.logger.Warn("could not publish commit status", "error", err, "deployment_id", deployment.ID)
+	}
+	s.logger.Info("push deployment queued", "deployment_id", deployment.ID, "project_id", deployment.ProjectID, "sha", payload.After)
 }
 
 func (s *Server) handleGetProjectSource(w http.ResponseWriter, r *http.Request) {
@@ -237,7 +273,7 @@ func (s *Server) handleGetProjectSource(w http.ResponseWriter, r *http.Request) 
 	}
 	source, err := s.github.ProjectSource(r.Context(), project.ID)
 	if err != nil {
-		if errors.Is(err, github.ErrNotFound) {
+		if errors.Is(err, github.ErrNotFound) || errors.Is(err, github.ErrSourceMissing) {
 			writeJSON(w, http.StatusOK, map[string]any{"source": nil})
 			return
 		}
@@ -340,14 +376,30 @@ func (s *Server) handleUnlinkProjectSource(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleProjectChecks(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := s.loadProjectAccess(w, r); !ok {
+	project, _, ok := s.loadProjectAccess(w, r)
+	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"available": false,
-		"checks":    []any{},
-		"message":   "Checks will be available when deployments are implemented.",
-	})
+	current, currentErr := s.deployments.CurrentForProject(r.Context(), project.ID)
+	if currentErr != nil && !errors.Is(currentErr, deployments.ErrNotFound) {
+		s.logger.Error("load current deployment failed", "error", currentErr, "project_id", project.ID)
+		writeError(w, http.StatusInternalServerError, "internal", "Internal server error")
+		return
+	}
+	list, err := s.deployments.ListProject(r.Context(), project.ID, 20)
+	if err != nil {
+		s.logger.Error("list project deployments failed", "error", err, "project_id", project.ID)
+		writeError(w, http.StatusInternalServerError, "internal", "Internal server error")
+		return
+	}
+	response := map[string]any{
+		"available":   true,
+		"deployments": s.deploymentViews(list),
+	}
+	if currentErr == nil {
+		response["current"] = s.deploymentView(current)
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handleProjectSourceCheck(w http.ResponseWriter, r *http.Request) {
@@ -356,10 +408,26 @@ func (s *Server) handleProjectSourceCheck(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if !canManageProjectSource(project, current.Role) {
-		writeError(w, http.StatusForbidden, "forbidden", "Only admins and project owners can request checks")
+		writeError(w, http.StatusForbidden, "forbidden", "Only admins and project owners can request deployments")
 		return
 	}
-	writeError(w, http.StatusNotImplemented, "not_implemented", "Checks are not implemented until deployments are added")
+	sha, err := s.github.BranchHead(r.Context(), project.ID)
+	if err != nil {
+		s.writeGitHubError(w, err)
+		return
+	}
+	deployment, err := s.deployments.Enqueue(r.Context(), deployments.EnqueueParams{
+		ProjectID:   project.ID,
+		CommitSHA:   sha,
+		Trigger:     "manual",
+		RequestedBy: &current.ID,
+	})
+	if err != nil {
+		s.writeDeploymentError(w, err)
+		return
+	}
+	_ = s.github.CommitStatus(r.Context(), project.ID, sha, "pending", "TinyCloud deployment queued")
+	writeJSON(w, http.StatusAccepted, s.deploymentView(deployment))
 }
 
 func canManageProjectSource(project projects.Project, role string) bool {
@@ -370,6 +438,8 @@ func (s *Server) writeGitHubError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, github.ErrNoApp):
 		writeError(w, http.StatusServiceUnavailable, "github_not_configured", "GitHub App is not configured")
+	case errors.Is(err, github.ErrSourceMissing):
+		writeError(w, http.StatusConflict, "source_unavailable", "Link a repository branch before deploying")
 	case errors.Is(err, github.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "Not found")
 	case errors.Is(err, github.ErrInstallationUnavailable):

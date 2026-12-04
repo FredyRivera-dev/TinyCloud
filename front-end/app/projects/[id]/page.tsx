@@ -23,6 +23,8 @@ import {
   type ProjectSource,
 } from "@/lib/api";
 import { ProjectSourceCard } from "@/components/github/ProjectSourceCard";
+import { ProjectDeploymentsCard } from "@/components/deployments/ProjectDeploymentsCard";
+import { ProjectEnvCard } from "@/components/deployments/ProjectEnvCard";
 import { Group, RefreshDouble, Trash } from "iconoir-react";
 
 const DeleteProjectDialog = dynamic(
@@ -271,6 +273,14 @@ export default function ProjectDetailPage() {
               canManage={canManage}
               onChanged={loadSource}
             />
+
+            <ProjectDeploymentsCard
+              projectId={project.id}
+              sourceActive={source?.status === "active"}
+              canManage={canManage}
+            />
+
+            <ProjectEnvCard projectId={project.id} canManage={canManage} />
 
             {canManage && (
               <Card>

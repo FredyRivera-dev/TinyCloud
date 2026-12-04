@@ -1,6 +1,11 @@
 import type { ProjectAnalysis, Diagnostic } from "./analyze.js";
 import type { ResourcesConfig } from "./schema.js";
-import type { EnvironmentAnalysis, EnvironmentRequirement } from "./env.js";
+import type { ChangePlan } from "./changes.js";
+import type {
+  EnvCheckReport,
+  EnvironmentAnalysis,
+  EnvironmentRequirement,
+} from "./env.js";
 
 export const ENV_FORMATS = ["text", "json", "example"] as const;
 export type EnvFormat = (typeof ENV_FORMATS)[number];
@@ -8,6 +13,7 @@ export type EnvFormat = (typeof ENV_FORMATS)[number];
 export interface ValidateOptions {
   strict: boolean;
   verbose: boolean;
+  changePlan?: ChangePlan;
 }
 
 export interface ValidateOutput {
@@ -97,13 +103,94 @@ function headerLines(analysis: ProjectAnalysis): string[] {
   ];
 }
 
-function payloadFor(analysis: ProjectAnalysis, strict: boolean): Record<string, unknown> {
-  const valid = analysis.valid && (!strict || analysis.warnings.length === 0);
-  return {
+function payloadFor(
+  analysis: ProjectAnalysis,
+  strict: boolean,
+  changePlan?: ChangePlan,
+): Record<string, unknown> {
+  const valid =
+    analysis.valid &&
+    (!strict || analysis.warnings.length === 0) &&
+    (changePlan === undefined ||
+      (!changePlan.blocked && (!strict || !changePlan.requiresConfirmation)));
+  const payload: Record<string, unknown> = {
+    schemaVersion: 1,
+    command: "validate",
     ...analysis,
     strict,
     valid,
   };
+  if (changePlan !== undefined) {
+    payload.baseline = {
+      path: changePlan.baseline.path,
+      kind: changePlan.baseline.kind,
+      planComplete: changePlan.baseline.planComplete,
+      composeSpecified: changePlan.baseline.composeSpecified,
+    };
+    payload.changes = changePlan.changes;
+    payload.changeCounts = changePlan.counts;
+    payload.notes = changePlan.notes;
+  }
+  return payload;
+}
+
+export function changeSummaryLines(plan: ChangePlan): string[] {
+  const lines = [
+    "CHANGES AGAINST BASELINE",
+    `  Baseline: ${plan.baseline.path} (${plan.baseline.kind})`,
+  ];
+  if (plan.changes.length === 0) {
+    lines.push("  No changes.");
+  } else {
+    const groups: { severity: "blocked" | "confirm" | "safe"; label: string }[] = [
+      { severity: "blocked", label: "Blocked" },
+      { severity: "confirm", label: "Confirmation required" },
+      { severity: "safe", label: "Safe" },
+    ];
+    for (const group of groups) {
+      const entries = plan.changes.filter((entry) => entry.severity === group.severity);
+      if (entries.length === 0) continue;
+      lines.push(`  ${group.label} (${entries.length})`);
+      for (const entry of entries) {
+        lines.push(`    ${entry.path}: ${entry.message}`);
+      }
+    }
+    lines.push(
+      `  Summary: ${plan.counts.blocked} blocked, ${plan.counts.confirm} confirmation required, ${plan.counts.safe} safe.`,
+    );
+  }
+  for (const note of plan.notes) {
+    lines.push(`  Note: ${note}`);
+  }
+  return lines;
+}
+
+export function changePlanPayload(
+  plan: ChangePlan,
+  project?: string,
+): Record<string, unknown> {
+  return {
+    schemaVersion: 1,
+    command: "diff",
+    ...(project !== undefined ? { project } : {}),
+    baseline: {
+      path: plan.baseline.path,
+      kind: plan.baseline.kind,
+      planComplete: plan.baseline.planComplete,
+      composeSpecified: plan.baseline.composeSpecified,
+    },
+    changes: plan.changes,
+    changeCounts: plan.counts,
+    notes: plan.notes,
+    blocked: plan.blocked,
+    requiresConfirmation: plan.requiresConfirmation,
+  };
+}
+
+export function renderChangePlan(plan: ChangePlan, project?: string): string {
+  const lines = project !== undefined ? [`Project:  ${project}`, ""] : [];
+  lines.push(...changeSummaryLines(plan));
+  return lines.join("\n") + "\n";
 }
 
 export function validateProject(analysis: ProjectAnalysis, options: ValidateOptions): ValidateOutput {
@@ -126,21 +213,43 @@ export function validateProject(analysis: ProjectAnalysis, options: ValidateOpti
     lines.push("", "ENVIRONMENT", ...envLines);
   }
 
-  const strictFailure = options.strict && warnings.length > 0;
-  const valid = analysis.valid && !strictFailure;
-  if (valid && errors.length === 0 && warnings.length === 0) {
+  const changePlan = options.changePlan;
+  if (changePlan !== undefined) {
+    lines.push("", ...changeSummaryLines(changePlan));
+  }
+
+  const strictWarnings = options.strict && warnings.length > 0;
+  const strictChanges =
+    options.strict === true && changePlan !== undefined && changePlan.requiresConfirmation;
+  const blockedChanges = changePlan !== undefined && changePlan.blocked;
+  const valid = analysis.valid && !strictWarnings && !strictChanges && !blockedChanges;
+
+  if (valid && errors.length === 0 && warnings.length === 0 && changePlan === undefined) {
     lines.push("", "No issues found.");
+  } else if (valid && changePlan !== undefined && changePlan.changes.length > 0) {
+    lines.push("", "Configuration is valid; review the changes above.");
+  } else if (valid && changePlan !== undefined && warnings.length === 0) {
+    lines.push("", "Configuration is valid and matches the baseline.");
   } else if (valid) {
     lines.push("", "Configuration is valid with warnings.");
-  } else if (strictFailure && errors.length === 0) {
-    lines.push("", "Strict mode treats warnings as errors.");
+  } else if (blockedChanges) {
+    lines.push("", "Configuration is invalid: the baseline comparison has blocked changes.");
+  } else if ((strictWarnings || strictChanges) && errors.length === 0) {
+    lines.push(
+      "",
+      strictWarnings && strictChanges
+        ? "Strict mode treats warnings and confirmation changes as errors."
+        : strictChanges
+          ? "Strict mode treats confirmation changes as errors."
+          : "Strict mode treats warnings as errors.",
+    );
   } else {
     lines.push("", "Configuration is invalid.");
   }
 
   return {
     text: lines.join("\n") + "\n",
-    payload: payloadFor(analysis, options.strict),
+    payload: payloadFor(analysis, options.strict, changePlan),
     valid,
   };
 }
@@ -252,7 +361,7 @@ export function inspectProject(analysis: ProjectAnalysis): string {
 }
 
 export function inspectionPayload(analysis: ProjectAnalysis): Record<string, unknown> {
-  return payloadFor(analysis, false);
+  return { ...payloadFor(analysis, false), command: "inspect" };
 }
 
 export function environmentProject(analysis: ProjectAnalysis, format: EnvFormat): string {
@@ -260,6 +369,8 @@ export function environmentProject(analysis: ProjectAnalysis, format: EnvFormat)
     return (
       JSON.stringify(
         {
+          schemaVersion: 1,
+          command: "env",
           root: analysis.root,
           compose: analysis.composePath,
           requirements: analysis.environment.requirements,
@@ -306,4 +417,45 @@ export function environmentHint(analysis: ProjectAnalysis): string | undefined {
     .map((entry) => entry.name);
   if (required.length === 0) return undefined;
   return `Environment variables to define in the TinyCloud UI: ${required.join(", ")}. Run "tinycloud env" for details.`;
+}
+
+export function renderEnvCheck(report: EnvCheckReport): string {
+  const lines = [
+    "TinyCloud environment check",
+    `Project: ${report.root}`,
+    `File:    ${report.file}${report.fileExists ? "" : " (not found)"}`,
+    "",
+  ];
+
+  if (report.checks.length === 0) {
+    lines.push("No required environment variables.");
+  } else {
+    const labels: Record<EnvCheckReport["checks"][number]["status"], string> = {
+      ok: "ok     ",
+      empty: "EMPTY  ",
+      missing: "MISSING",
+    };
+    for (const entry of report.checks) {
+      const local =
+        entry.providedBy.length > 0 ? ` (provided locally by ${entry.providedBy.join(", ")})` : "";
+      lines.push(`  ${labels[entry.status]} ${entry.name}${local}`);
+    }
+    lines.push(
+      "",
+      `Summary: ${report.counts.ok} ok, ${report.counts.empty} empty, ${report.counts.missing} missing.`,
+    );
+  }
+
+  if (report.counts.missing > 0) {
+    lines.push("Required variables are missing. Add them without printing their values in logs.");
+  } else if (report.counts.empty > 0) {
+    lines.push(
+      report.valid
+        ? "Some required variables are empty. Use --strict to treat them as errors."
+        : "Some required variables are empty. Fill them or remove the empty entries.",
+    );
+  } else {
+    lines.push("Every required variable is present in the file.");
+  }
+  return lines.join("\n") + "\n";
 }

@@ -17,6 +17,8 @@ var (
 	ErrConfigMissing           = errors.New("tinycloud.json is missing or invalid")
 	ErrRateLimited             = errors.New("github rate limit reached")
 	ErrChecksNotImplemented    = errors.New("checks are not implemented yet")
+	ErrSourceInactive          = errors.New("repository source is not active")
+	ErrSourceMissing           = errors.New("repository source is not linked")
 )
 
 // App is the singleton GitHub App created through the manifest flow. Encrypted

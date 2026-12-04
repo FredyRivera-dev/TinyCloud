@@ -38,13 +38,15 @@ type Config struct {
 
 	// Cloudflare domain linking. EncryptionKey is optional: when empty the API
 	// derives a key from JWT_SECRET and logs a warning.
-	EncryptionKey        string
-	CloudflaredPath      string
-	DomainMainTarget     string
-	TunnelName           string
-	CloudflareAPIBaseURL string
-	GitHubAPIBaseURL     string
-	GitHubWebBaseURL     string
+	EncryptionKey            string
+	DomainMainTarget         string
+	TunnelName               string
+	ConnectorIngressNetwork  string
+	ConnectorPlatformNetwork string
+	CloudflareAPIBaseURL     string
+	GitHubAPIBaseURL         string
+	GitHubWebBaseURL         string
+	DeployerToken            string
 
 	// Database pool tuning. The defaults are deliberately conservative: one
 	// API instance should not exhaust Postgres max_connections, while MinConns
@@ -74,13 +76,15 @@ func Load() (Config, error) {
 		HostProc:           env("HOST_PROC", "/proc"),
 		HostRoot:           env("HOST_ROOT", "/"),
 
-		EncryptionKey:        strings.TrimSpace(os.Getenv("ENCRYPTION_KEY")),
-		CloudflaredPath:      env("CLOUDFLARED_PATH", "cloudflared"),
-		DomainMainTarget:     env("DOMAIN_MAIN_TARGET", "http://web:3000"),
-		TunnelName:           env("CLOUDFLARE_TUNNEL_NAME", "tinycloud"),
-		CloudflareAPIBaseURL: env("CLOUDFLARE_API_BASE_URL", "https://api.cloudflare.com/client/v4"),
-		GitHubAPIBaseURL:     env("GITHUB_API_BASE_URL", "https://api.github.com"),
-		GitHubWebBaseURL:     env("GITHUB_WEB_BASE_URL", "https://github.com"),
+		EncryptionKey:            strings.TrimSpace(os.Getenv("ENCRYPTION_KEY")),
+		DomainMainTarget:         env("DOMAIN_MAIN_TARGET", "http://web:3000"),
+		TunnelName:               env("CLOUDFLARE_TUNNEL_NAME", "tinycloud"),
+		ConnectorIngressNetwork:  env("CONNECTOR_INGRESS_NETWORK", "tinycloud-ingress"),
+		ConnectorPlatformNetwork: env("CONNECTOR_PLATFORM_NETWORK", "tinycloud-core"),
+		CloudflareAPIBaseURL:     env("CLOUDFLARE_API_BASE_URL", "https://api.cloudflare.com/client/v4"),
+		GitHubAPIBaseURL:         env("GITHUB_API_BASE_URL", "https://api.github.com"),
+		GitHubWebBaseURL:         env("GITHUB_WEB_BASE_URL", "https://github.com"),
+		DeployerToken:            strings.TrimSpace(os.Getenv("DEPLOYER_TOKEN")),
 
 		DBPoolMax:               defaultPoolMax,
 		DBPoolMin:               defaultPoolMin,
@@ -122,6 +126,12 @@ func Load() (Config, error) {
 	}
 	if !strings.HasPrefix(cfg.GitHubWebBaseURL, "http://") && !strings.HasPrefix(cfg.GitHubWebBaseURL, "https://") {
 		return Config{}, fmt.Errorf("GITHUB_WEB_BASE_URL must start with http:// or https://")
+	}
+	if cfg.DeployerToken != "" && len(cfg.DeployerToken) < 24 {
+		return Config{}, fmt.Errorf("DEPLOYER_TOKEN must be at least 24 characters")
+	}
+	if cfg.ConnectorIngressNetwork == "" {
+		return Config{}, fmt.Errorf("CONNECTOR_INGRESS_NETWORK must not be empty")
 	}
 
 	interval, err := time.ParseDuration(env("STATS_INTERVAL", "60s"))

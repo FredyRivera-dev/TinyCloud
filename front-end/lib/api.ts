@@ -814,3 +814,192 @@ export async function requestProjectCheck(projectId: string): Promise<void> {
     "Checks are not implemented yet",
   );
 }
+
+// --- Deployments ---
+
+export type DeploymentStatus =
+  | "queued"
+  | "running"
+  | "awaiting_confirmation"
+  | "succeeded"
+  | "failed"
+  | "cancelled";
+
+export type DeploymentPhase =
+  | "queued"
+  | "fetch"
+  | "validate"
+  | "plan"
+  | "build"
+  | "apply"
+  | "verify"
+  | "routes"
+  | "finalize"
+  | "rollback";
+
+export type DeploymentChangeSeverity = "safe" | "confirm" | "blocked";
+
+export type DeploymentChange = {
+  severity: DeploymentChangeSeverity;
+  code: string;
+  path: string;
+  message: string;
+  from?: string;
+  to?: string;
+};
+
+export type DeploymentChangePlan = {
+  baseline_id?: string;
+  baseline_sha?: string;
+  changes: DeploymentChange[];
+  change_counts: { safe: number; confirm: number; blocked: number };
+  blocked: boolean;
+  requires_confirmation: boolean;
+  notes?: string[];
+};
+
+export type DeploymentRoute = {
+  hostname: string;
+  service: string;
+  port: number;
+};
+
+export type Deployment = {
+  id: string;
+  project_id: string;
+  project_slug: string;
+  project_name: string;
+  repo_full_name: string;
+  branch: string;
+  commit_sha: string;
+  trigger: string;
+  status: DeploymentStatus;
+  phase: DeploymentPhase;
+  base_deployment_id?: string;
+  rollback_of?: string;
+  config?: unknown;
+  compose?: unknown;
+  compose_digest?: string;
+  change_plan?: DeploymentChangePlan | null;
+  confirmed_by?: string;
+  confirmed_at?: string;
+  image_digests?: Record<string, string>;
+  env_revision?: string;
+  routes?: DeploymentRoute[];
+  requested_by?: string;
+  cancel_requested: boolean;
+  error?: string;
+  created_at: string;
+  started_at?: string;
+  finished_at?: string;
+  /** Present only while the deployment is awaiting confirmation. */
+  confirmation_token?: string;
+};
+
+export type ProjectDeployments = {
+  deployments: Deployment[];
+  current?: Deployment;
+  deployer_online: boolean;
+};
+
+export type ProjectEnvVar = {
+  name: string;
+  revision: string;
+  updated_by?: string;
+  updated_at: string;
+};
+
+export type ProjectEnv = {
+  variables: ProjectEnvVar[];
+  deployer_online: boolean;
+};
+
+export async function getProjectDeployments(
+  projectId: string,
+  limit = 10,
+): Promise<ProjectDeployments> {
+  return apiFetch<ProjectDeployments>(
+    `/projects/${projectId}/deployments?limit=${limit}`,
+    { headers: authHeaders(), cache: "no-store" },
+    "Failed to load deployments",
+  );
+}
+
+export async function createProjectDeployment(projectId: string): Promise<Deployment> {
+  return apiFetch<Deployment>(
+    `/projects/${projectId}/deployments`,
+    { method: "POST", headers: authHeaders(), cache: "no-store" },
+    "Failed to queue deployment",
+  );
+}
+
+export async function getDeployment(deploymentId: string): Promise<Deployment> {
+  return apiFetch<Deployment>(
+    `/deployments/${deploymentId}`,
+    { headers: authHeaders(), cache: "no-store" },
+    "Failed to load deployment",
+  );
+}
+
+export async function cancelDeployment(deploymentId: string): Promise<Deployment> {
+  return apiFetch<Deployment>(
+    `/deployments/${deploymentId}/cancel`,
+    { method: "POST", headers: authHeaders() },
+    "Failed to cancel deployment",
+  );
+}
+
+export async function confirmDeployment(
+  deploymentId: string,
+  token?: string,
+): Promise<Deployment> {
+  return apiFetch<Deployment>(
+    `/deployments/${deploymentId}/confirm`,
+    {
+      method: "POST",
+      headers: authHeaders(true),
+      body: JSON.stringify({ token: token ?? "" }),
+    },
+    "Failed to confirm deployment",
+  );
+}
+
+export async function rollbackDeployment(deploymentId: string): Promise<Deployment> {
+  return apiFetch<Deployment>(
+    `/deployments/${deploymentId}/rollback`,
+    { method: "POST", headers: authHeaders() },
+    "Failed to queue rollback",
+  );
+}
+
+export async function getProjectEnv(projectId: string): Promise<ProjectEnv> {
+  return apiFetch<ProjectEnv>(
+    `/projects/${projectId}/env`,
+    { headers: authHeaders(), cache: "no-store" },
+    "Failed to load environment variables",
+  );
+}
+
+export async function setProjectEnv(
+  projectId: string,
+  name: string,
+  value: string,
+): Promise<ProjectEnvVar> {
+  return apiFetch<ProjectEnvVar>(
+    `/projects/${projectId}/env/${encodeURIComponent(name)}`,
+    {
+      method: "PUT",
+      headers: authHeaders(true),
+      body: JSON.stringify({ value }),
+    },
+    "Failed to save environment variable",
+  );
+}
+
+export async function deleteProjectEnv(projectId: string, name: string): Promise<void> {
+  return apiFetch<void>(
+    `/projects/${projectId}/env/${encodeURIComponent(name)}`,
+    { method: "DELETE", headers: authHeaders() },
+    "Failed to delete environment variable",
+  );
+}

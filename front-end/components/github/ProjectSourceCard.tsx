@@ -204,22 +204,11 @@ export function ProjectSourceCard({
               </div>
             )}
 
-            <div className="flex flex-wrap items-start justify-between gap-3 border-t border-border pt-4">
-              <div className="space-y-1">
-                <p className="text-sm font-medium">Checks</p>
-                <p className="text-xs text-muted-foreground">
-                  Commit checks will appear here when deployments are added. They are not
-                  implemented yet.
-                </p>
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled
-                title="Checks are not available until deployments are implemented"
-              >
-                Run check
-              </Button>
+            <div className="border-t border-border pt-4">
+              <p className="text-sm font-medium">Deployments</p>
+              <p className="text-xs text-muted-foreground">
+                Use the deployment panel below to build and release this repository.
+              </p>
             </div>
           </div>
         )}
