@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -32,7 +33,7 @@ type GitClient struct {
 
 func (g *GitClient) Checkout(ctx context.Context, source Source, workDir string) (func(), error) {
 	if g.Runner == nil {
-		g.Runner = ExecRunner{}
+		g.Runner = ExecRunner{Env: append(os.Environ(), "GIT_TERMINAL_PROMPT=0")}
 	}
 	if g.HTTP == nil {
 		g.HTTP = &http.Client{Timeout: 30 * time.Second}
@@ -69,7 +70,8 @@ func (g *GitClient) Checkout(ctx context.Context, source Source, workDir string)
 		cleanup()
 		return nil, err
 	}
-	auth := []string{"-c", "http.extraHeader=Authorization: Bearer " + source.Token}
+	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + source.Token))
+	auth := []string{"-c", "http.extraHeader=Authorization: Basic " + basic}
 	fetchBranch := append(append([]string{}, auth...),
 		"fetch", "--depth=1", "origin", "refs/heads/"+source.Branch)
 	if _, err := g.Runner.Run(ctx, workDir, "git", fetchBranch...); err != nil {
