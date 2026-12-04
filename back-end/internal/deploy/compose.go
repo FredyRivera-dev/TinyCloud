@@ -418,7 +418,7 @@ func normalizeBuild(root, realRoot string, service map[string]any, name string) 
 	if isRemotePath(contextValue) {
 		return fmt.Errorf("service %s build context is remote; only paths inside the repository are allowed", name)
 	}
-	if !isSafeRelativePath(contextValue) {
+	if !isSafeContextPath(contextValue) {
 		return fmt.Errorf("service %s build context %q must be relative and inside the repository", name, contextValue)
 	}
 	contextPath := filepath.Join(root, filepath.FromSlash(contextValue))
@@ -449,14 +449,14 @@ func normalizeBuild(root, realRoot string, service map[string]any, name string) 
 				if value == "" {
 					value = text
 				}
-				if isRemotePath(value) || !isSafeRelativePath(value) {
+				if isRemotePath(value) || !isSafeContextPath(value) {
 					return fmt.Errorf("service %s additional build context %q is external", name, text)
 				}
 			}
 		case map[string]any:
 			for key, rawValue := range values {
 				text, _ := rawValue.(string)
-				if isRemotePath(text) || !isSafeRelativePath(text) {
+				if isRemotePath(text) || !isSafeContextPath(text) {
 					return fmt.Errorf("service %s additional build context %q is external", name, key)
 				}
 			}

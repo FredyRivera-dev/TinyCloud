@@ -466,6 +466,17 @@ func validEngine(value string) bool {
 	return false
 }
 
+func isSafeContextPath(value string) bool {
+	if value == "" || filepath.IsAbs(value) {
+		return false
+	}
+	cleaned := filepath.Clean(filepath.FromSlash(value))
+	if cleaned == "." {
+		return true
+	}
+	return isSafeRelativePath(cleaned)
+}
+
 func isSafeRelativePath(value string) bool {
 	if value == "" || filepath.IsAbs(value) {
 		return false
