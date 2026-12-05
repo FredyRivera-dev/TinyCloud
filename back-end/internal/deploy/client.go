@@ -126,3 +126,9 @@ func (c *InternalClient) ReportGitHubStatus(ctx context.Context, deploymentID, s
 	return c.do(ctx, http.MethodPost, "/internal/deployments/"+url.PathEscape(deploymentID)+"/github-status",
 		map[string]string{"state": state, "description": description}, nil)
 }
+
+// TeardownProject asks the API to remove the public routes and the stored
+// secrets of a deleted project. It is safe to call more than once.
+func (c *InternalClient) TeardownProject(ctx context.Context, projectID string) error {
+	return c.do(ctx, http.MethodPost, "/internal/projects/"+url.PathEscape(projectID)+"/teardown", nil, nil)
+}

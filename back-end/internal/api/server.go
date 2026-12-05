@@ -124,9 +124,19 @@ func (s *Server) routes() {
 	mux.Handle("GET /projects/{id}/deployments", s.requireAuth(http.HandlerFunc(s.handleListDeployments)))
 	mux.Handle("GET /projects/{id}/changes", s.requireAuth(http.HandlerFunc(s.handleProjectChanges)))
 	mux.Handle("GET /projects/{id}/env", s.requireAuth(http.HandlerFunc(s.handleListEnv)))
+	mux.Handle("POST /projects/{id}/env/bulk", s.requireAuth(http.HandlerFunc(s.handleBulkSetEnv)))
+	mux.Handle("GET /projects/{id}/env/{name}", s.requireAuth(http.HandlerFunc(s.handleRevealEnv)))
 	mux.Handle("PUT /projects/{id}/env/{name}", s.requireAuth(http.HandlerFunc(s.handleSetEnv)))
 	mux.Handle("DELETE /projects/{id}/env/{name}", s.requireAuth(http.HandlerFunc(s.handleDeleteEnv)))
 	mux.Handle("GET /projects/{id}/stats", s.requireAuth(http.HandlerFunc(s.handleProjectStats)))
+	mux.Handle("GET /overview", s.requireAuth(http.HandlerFunc(s.handleHomeOverview)))
+	mux.Handle("GET /projects/{id}/overview", s.requireAuth(http.HandlerFunc(s.handleProjectOverview)))
+	mux.Handle("GET /projects/{id}/domains", s.requireAuth(http.HandlerFunc(s.handleProjectDomains)))
+	mux.Handle("GET /deployments", s.requireAuth(http.HandlerFunc(s.handleListAllDeployments)))
+	mux.Handle("GET /deployments/{id}/instances", s.requireAuth(http.HandlerFunc(s.handleDeploymentInstances)))
+	mux.Handle("POST /projects/{id}/pause", s.requireAuth(http.HandlerFunc(s.handlePauseProject)))
+	mux.Handle("POST /projects/{id}/resume", s.requireAuth(http.HandlerFunc(s.handleResumeProject)))
+	mux.Handle("POST /projects/{id}/restart", s.requireAuth(http.HandlerFunc(s.handleRestartProject)))
 	mux.Handle("GET /deployments/{id}", s.requireAuth(http.HandlerFunc(s.handleGetDeployment)))
 	mux.Handle("GET /deployments/{id}/events", s.requireAuth(http.HandlerFunc(s.handleDeploymentEvents)))
 	mux.Handle("POST /deployments/{id}/cancel", s.requireAuth(http.HandlerFunc(s.handleCancelDeployment)))
@@ -138,6 +148,7 @@ func (s *Server) routes() {
 	mux.HandleFunc("POST /internal/deployments/{id}/env", s.requireDeployer(s.handleInternalDeploymentEnv))
 	mux.HandleFunc("POST /internal/deployments/{id}/routes", s.requireDeployer(s.handleInternalDeploymentRoutes))
 	mux.HandleFunc("POST /internal/deployments/{id}/github-status", s.requireDeployer(s.handleInternalGitHubStatus))
+	mux.HandleFunc("POST /internal/projects/{id}/teardown", s.requireDeployer(s.handleInternalProjectTeardown))
 
 	s.mux = mux
 }

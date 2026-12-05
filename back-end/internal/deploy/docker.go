@@ -240,6 +240,21 @@ func (d *Docker) Stats(ctx context.Context) ([]ContainerInfo, error) {
 		statsByID[row.ID[:min(12, len(row.ID))]] = row
 		ids = append(ids, row.ID)
 	}
+	// docker stats only reports running containers. Add the stopped ones that
+	// the platform manages so a paused or crashed service still shows up with
+	// its real state instead of vanishing from the samples.
+	if managed, err := d.runner().Run(ctx, "", "docker", "ps", "-a", "-q",
+		"--filter", "label=tinycloud.managed=true"); err == nil {
+		known := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			known[id[:min(12, len(id))]] = true
+		}
+		for _, id := range splitLines(string(managed)) {
+			if !known[id[:min(12, len(id))]] {
+				ids = append(ids, id)
+			}
+		}
+	}
 	infos, err := d.inspect(ctx, ids...)
 	if err != nil {
 		return nil, err

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"tinycloud/backend/internal/deployments"
 	"tinycloud/backend/internal/projects"
 	"tinycloud/backend/internal/users"
 )
@@ -193,20 +194,30 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, updated)
 }
 
+// handleDeleteProject soft-deletes the project and queues its teardown: the
+// deployer removes the containers, volumes and network, and the API removes
+// the public routes and stored secrets.
 func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
+	current := s.currentUser(r)
+	if current == nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid or expired token")
+		return
+	}
 	id, ok := pathUUID(w, r, "id")
 	if !ok {
 		return
 	}
-	if err := s.projects.SoftDelete(r.Context(), id); err != nil {
-		if errors.Is(err, projects.ErrNotFound) {
+	command, err := s.deployments.DeleteProject(r.Context(), id, &current.ID)
+	if err != nil {
+		if errors.Is(err, deployments.ErrProjectNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "Project not found")
 			return
 		}
-		s.logger.Error("delete project failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal", "Internal server error")
+		s.writeDeploymentError(w, err)
 		return
 	}
+	s.logger.Info("project deleted, teardown queued",
+		"project_id", id, "command_id", command.ID, "user_id", current.ID)
 	w.WriteHeader(http.StatusNoContent)
 }
 

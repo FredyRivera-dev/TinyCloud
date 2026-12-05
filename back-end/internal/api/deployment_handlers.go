@@ -75,6 +75,10 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusForbidden, "forbidden", "Only admins and project owners can deploy")
 		return
 	}
+	if project.RuntimeState == projects.RuntimePaused {
+		s.writeDeploymentError(w, deployments.ErrProjectPaused)
+		return
+	}
 	sha, err := s.github.BranchHead(r.Context(), project.ID)
 	if err != nil {
 		s.writeGitHubError(w, err)
@@ -287,6 +291,13 @@ func (s *Server) writeDeploymentError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "source_unavailable", "The repository link needs attention")
 	case errors.Is(err, github.ErrRateLimited):
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "GitHub rate limit reached, try again later")
+	case errors.Is(err, deployments.ErrProjectPaused):
+		writeError(w, http.StatusConflict, "project_paused", "The project is paused. Resume it before deploying")
+	case errors.Is(err, deployments.ErrProjectNotFound):
+		writeError(w, http.StatusNotFound, "not_found", "Project not found")
+	case errors.Is(err, deployments.ErrAlreadyPaused), errors.Is(err, deployments.ErrNotPaused),
+		errors.Is(err, deployments.ErrCommandInProgress):
+		writeError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, deployments.ErrConflict), errors.Is(err, deployments.ErrDeploymentRunning):
 		writeError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, deployments.ErrNotPending):

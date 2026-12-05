@@ -19,6 +19,10 @@ var (
 	ErrLeaseLost         = errors.New("deployment lease was lost")
 	ErrProjectNotFound   = errors.New("project not found")
 	ErrDeploymentRunning = errors.New("a deployment is already running")
+	ErrProjectPaused     = errors.New("project is paused")
+	ErrAlreadyPaused     = errors.New("project is already paused")
+	ErrNotPaused         = errors.New("project is not paused")
+	ErrCommandInProgress = errors.New("another runtime command is already in progress")
 )
 
 type Status string
@@ -111,6 +115,7 @@ type Deployment struct {
 	RepoFullName     string          `json:"repo_full_name"`
 	Branch           string          `json:"branch"`
 	CommitSHA        string          `json:"commit_sha"`
+	CommitMessage    string          `json:"commit_message"`
 	Trigger          string          `json:"trigger"`
 	Status           Status          `json:"status"`
 	Phase            Phase           `json:"phase"`
@@ -185,13 +190,14 @@ type ActiveRoute struct {
 }
 
 type EnqueueParams struct {
-	ProjectID    string
-	CommitSHA    string
-	Trigger      string
-	RequestedBy  *string
-	RepoFullName string
-	Branch       string
-	RollbackOf   *string
+	ProjectID     string
+	CommitSHA     string
+	CommitMessage string
+	Trigger       string
+	RequestedBy   *string
+	RepoFullName  string
+	Branch        string
+	RollbackOf    *string
 }
 
 type LeaseOptions struct {

@@ -29,7 +29,7 @@ type rowScanner interface {
 
 const deploymentSelect = `
 	SELECT d.id, d.project_id, p.slug, p.name, d.repo_full_name, d.branch, d.commit_sha,
-	       d.trigger, d.status, d.phase, d.base_deployment_id, d.rollback_of,
+	       d.commit_message, d.trigger, d.status, d.phase, d.base_deployment_id, d.rollback_of,
 	       d.config_json, d.compose_json, d.compose_digest, d.change_plan,
 	       d.confirmation_hash, d.confirmed_by, d.confirmed_at, d.image_digests,
 	       d.env_revision, d.route_set, d.requested_by, d.lease_owner,
@@ -42,7 +42,7 @@ func scanDeployment(row rowScanner) (Deployment, error) {
 	var d Deployment
 	err := row.Scan(
 		&d.ID, &d.ProjectID, &d.ProjectSlug, &d.ProjectName, &d.RepoFullName, &d.Branch,
-		&d.CommitSHA, &d.Trigger, &d.Status, &d.Phase, &d.BaseDeploymentID, &d.RollbackOf,
+		&d.CommitSHA, &d.CommitMessage, &d.Trigger, &d.Status, &d.Phase, &d.BaseDeploymentID, &d.RollbackOf,
 		&d.ConfigJSON, &d.ComposeJSON, &d.ComposeDigest, &d.ChangePlan,
 		&d.ConfirmationHash, &d.ConfirmedBy, &d.ConfirmedAt, &d.ImageDigests,
 		&d.EnvRevision, &d.RouteSet, &d.RequestedBy, &d.LeaseOwner,
@@ -167,16 +167,19 @@ func (s *Store) Enqueue(ctx context.Context, params EnqueueParams) (Deployment, 
 		return Deployment{}, err
 	}
 
-	var slug, name string
+	var slug, name, runtimeState string
 	var current *string
 	if err := tx.QueryRow(ctx, `
-		SELECT slug, name, current_deployment_id
+		SELECT slug, name, current_deployment_id, runtime_state
 		FROM projects WHERE id = $1 AND deleted_at IS NULL`, params.ProjectID,
-	).Scan(&slug, &name, &current); err != nil {
+	).Scan(&slug, &name, &current, &runtimeState); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Deployment{}, ErrProjectNotFound
 		}
 		return Deployment{}, err
+	}
+	if runtimeState == "paused" {
+		return Deployment{}, ErrProjectPaused
 	}
 
 	if params.RepoFullName == "" || params.Branch == "" {
@@ -202,6 +205,7 @@ func (s *Store) Enqueue(ctx context.Context, params EnqueueParams) (Deployment, 
 				repo_full_name = $2,
 				branch = $3,
 				commit_sha = $4,
+				commit_message = $9,
 				trigger = $5,
 				status = 'queued',
 				phase = 'plan',
@@ -228,7 +232,7 @@ func (s *Store) Enqueue(ctx context.Context, params EnqueueParams) (Deployment, 
 				heartbeat_at = NULL
 			WHERE id = $1`,
 			id, params.RepoFullName, params.Branch, params.CommitSHA, params.Trigger,
-			current, params.RollbackOf, params.RequestedBy,
+			current, params.RollbackOf, params.RequestedBy, params.CommitMessage,
 		)
 		if err != nil {
 			return Deployment{}, err
@@ -236,11 +240,11 @@ func (s *Store) Enqueue(ctx context.Context, params EnqueueParams) (Deployment, 
 	case errors.Is(err, pgx.ErrNoRows):
 		_, err = tx.Exec(ctx, `
 			INSERT INTO deployments
-				(id, project_id, repo_full_name, branch, commit_sha, trigger, status, phase,
-				 base_deployment_id, rollback_of, requested_by)
-			VALUES ($1, $2, $3, $4, $5, $6, 'queued', 'plan', $7, $8, $9)`,
+				(id, project_id, repo_full_name, branch, commit_sha, commit_message, trigger,
+				 status, phase, base_deployment_id, rollback_of, requested_by)
+			VALUES ($1, $2, $3, $4, $5, $10, $6, 'queued', 'plan', $7, $8, $9)`,
 			id, params.ProjectID, params.RepoFullName, params.Branch, params.CommitSHA,
-			params.Trigger, current, params.RollbackOf, params.RequestedBy,
+			params.Trigger, current, params.RollbackOf, params.RequestedBy, params.CommitMessage,
 		)
 		if err != nil {
 			return Deployment{}, err
@@ -262,7 +266,7 @@ func (s *Store) Enqueue(ctx context.Context, params EnqueueParams) (Deployment, 
 	return s.Get(ctx, id)
 }
 
-func (s *Store) EnqueuePush(ctx context.Context, repoID int64, branch, sha string) (Deployment, bool, error) {
+func (s *Store) EnqueuePush(ctx context.Context, repoID int64, branch, sha, message string) (Deployment, bool, error) {
 	var projectID string
 	err := s.db.QueryRow(ctx, `
 		SELECT s.project_id
@@ -279,9 +283,10 @@ func (s *Store) EnqueuePush(ctx context.Context, repoID int64, branch, sha strin
 		return Deployment{}, false, err
 	}
 	d, err := s.Enqueue(ctx, EnqueueParams{
-		ProjectID: projectID,
-		CommitSHA: sha,
-		Trigger:   "webhook",
+		ProjectID:     projectID,
+		CommitSHA:     sha,
+		CommitMessage: CommitSubject(message),
+		Trigger:       "webhook",
 	})
 	return d, true, err
 }
@@ -298,13 +303,14 @@ func (s *Store) EnqueueRollback(ctx context.Context, projectID, targetDeployment
 		return Deployment{}, fmt.Errorf("can only roll back to a successful deployment")
 	}
 	return s.Enqueue(ctx, EnqueueParams{
-		ProjectID:    projectID,
-		CommitSHA:    target.CommitSHA,
-		Trigger:      "rollback",
-		RepoFullName: target.RepoFullName,
-		Branch:       target.Branch,
-		RollbackOf:   &target.ID,
-		RequestedBy:  requestedBy,
+		ProjectID:     projectID,
+		CommitSHA:     target.CommitSHA,
+		CommitMessage: target.CommitMessage,
+		Trigger:       "rollback",
+		RepoFullName:  target.RepoFullName,
+		Branch:        target.Branch,
+		RollbackOf:    &target.ID,
+		RequestedBy:   requestedBy,
 	})
 }
 
@@ -368,6 +374,11 @@ func (s *Store) LeaseNext(ctx context.Context, opts LeaseOptions) (Deployment, e
 		  AND NOT EXISTS (
 		    SELECT 1 FROM deployments r
 		    WHERE r.project_id = d.project_id AND r.status = 'running'
+		  )
+		  AND NOT EXISTS (
+		    SELECT 1 FROM projects pr
+		    WHERE pr.id = d.project_id
+		      AND (pr.runtime_state = 'paused' OR pr.deleted_at IS NOT NULL)
 		  )
 		ORDER BY d.created_at ASC
 		FOR UPDATE SKIP LOCKED
@@ -571,10 +582,14 @@ func (s *Store) Confirm(ctx context.Context, id, hash, userID string) (Deploymen
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var status Status
-	var currentHash string
+	var currentHash, runtimeState string
 	if err := tx.QueryRow(ctx, `
-		SELECT status, confirmation_hash FROM deployments WHERE id = $1 FOR UPDATE`, id,
-	).Scan(&status, &currentHash); err != nil {
+		SELECT d.status, d.confirmation_hash, p.runtime_state
+		FROM deployments d
+		JOIN projects p ON p.id = d.project_id
+		WHERE d.id = $1
+		FOR UPDATE OF d`, id,
+	).Scan(&status, &currentHash, &runtimeState); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Deployment{}, ErrNotFound
 		}
@@ -582,6 +597,9 @@ func (s *Store) Confirm(ctx context.Context, id, hash, userID string) (Deploymen
 	}
 	if status != StatusAwaitingConfirmation {
 		return Deployment{}, ErrNotAwaiting
+	}
+	if runtimeState == "paused" {
+		return Deployment{}, ErrProjectPaused
 	}
 	if hash == "" || currentHash == "" || hash != currentHash {
 		return Deployment{}, ErrConfirmation
@@ -792,6 +810,20 @@ func (s *Store) Events(ctx context.Context, id string, after int64, limit int) (
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// CommitSubject keeps only the first line of a commit message, trimmed to a
+// length that fits a table row.
+func CommitSubject(message string) string {
+	message = strings.TrimSpace(message)
+	if i := strings.IndexAny(message, "\r\n"); i >= 0 {
+		message = strings.TrimSpace(message[:i])
+	}
+	runes := []rune(message)
+	if len(runes) > 200 {
+		message = string(runes[:200])
+	}
+	return message
 }
 
 func shortSHA(sha string) string {

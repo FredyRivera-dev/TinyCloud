@@ -718,3 +718,8 @@ func sleepContext(ctx context.Context, duration time.Duration) bool {
 		return true
 	}
 }
+
+// ProjectRoutes lists the public routes a project currently owns.
+func (s *Service) ProjectRoutes(ctx context.Context, projectID string) ([]Route, error) {
+	return s.store.ProjectRoutes(ctx, projectID)
+}

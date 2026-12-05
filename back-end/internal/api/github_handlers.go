@@ -241,6 +241,9 @@ func (s *Server) enqueuePushDeployment(r *http.Request, body []byte) {
 	var payload struct {
 		Ref        string `json:"ref"`
 		After      string `json:"after"`
+		HeadCommit *struct {
+			Message string `json:"message"`
+		} `json:"head_commit"`
 		Repository *struct {
 			ID int64 `json:"id"`
 		} `json:"repository"`
@@ -252,7 +255,15 @@ func (s *Server) enqueuePushDeployment(r *http.Request, body []byte) {
 		return
 	}
 	branch := strings.TrimPrefix(payload.Ref, "refs/heads/")
-	deployment, ok, err := s.deployments.EnqueuePush(r.Context(), payload.Repository.ID, branch, payload.After)
+	message := ""
+	if payload.HeadCommit != nil {
+		message = payload.HeadCommit.Message
+	}
+	deployment, ok, err := s.deployments.EnqueuePush(r.Context(), payload.Repository.ID, branch, payload.After, message)
+	if errors.Is(err, deployments.ErrProjectPaused) {
+		s.logger.Info("push ignored because the project is paused", "repo_id", payload.Repository.ID, "branch", branch, "sha", payload.After)
+		return
+	}
 	if err != nil {
 		s.logger.Error("enqueue push deployment failed", "error", err, "repo_id", payload.Repository.ID, "branch", branch)
 		return

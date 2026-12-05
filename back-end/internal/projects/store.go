@@ -30,7 +30,14 @@ type Project struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 	MemberCount int       `json:"member_count"`
 	MyRole      *string   `json:"my_role"`
+	// RuntimeState is the desired state: running or paused.
+	RuntimeState string `json:"runtime_state"`
 }
+
+const (
+	RuntimeRunning = "running"
+	RuntimePaused  = "paused"
+)
 
 type Member struct {
 	ID          string    `json:"id"`
@@ -57,7 +64,7 @@ func scanProject(row scanner) (Project, error) {
 	var p Project
 	err := row.Scan(
 		&p.ID, &p.Name, &p.Slug, &p.Description, &p.CreatedBy,
-		&p.CreatedAt, &p.UpdatedAt, &p.MemberCount, &p.MyRole,
+		&p.CreatedAt, &p.UpdatedAt, &p.MemberCount, &p.MyRole, &p.RuntimeState,
 	)
 	return p, err
 }
@@ -65,7 +72,7 @@ func scanProject(row scanner) (Project, error) {
 const projectSelect = `
 	SELECT p.id, p.name, p.slug, p.description, p.created_by, p.created_at, p.updated_at,
 	       (SELECT count(*)::int FROM project_members pmc WHERE pmc.project_id = p.id) AS member_count,
-	       pm.role
+	       pm.role, p.runtime_state
 	FROM projects p
 	LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $1`
 
@@ -123,6 +130,12 @@ func (s *Store) Create(ctx context.Context, name, slug, description, createdBy s
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	if pending, err := teardownPending(ctx, tx, slug); err != nil {
+		return Project{}, err
+	} else if pending {
+		return Project{}, ErrSlugTaken
+	}
+
 	var p Project
 	err = tx.QueryRow(ctx, `
 		INSERT INTO projects (id, name, slug, description, created_by)
@@ -146,10 +159,36 @@ func (s *Store) Create(ctx context.Context, name, slug, description, createdBy s
 	p.MemberCount = 1
 	role := "owner"
 	p.MyRole = &role
+	p.RuntimeState = RuntimeRunning
 	return p, nil
 }
 
+type queryRower interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// teardownPending reports whether a deleted project with this slug is still
+// being torn down. Its containers, volumes and network are named after the
+// slug, so the slug cannot be reused until the deployer has finished.
+func teardownPending(ctx context.Context, q queryRower, slug string) (bool, error) {
+	var pending bool
+	err := q.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM project_commands
+			WHERE project_slug = $1 AND action = 'teardown'
+			  AND status IN ('queued', 'running')
+		)`, slug).Scan(&pending)
+	return pending, err
+}
+
 func (s *Store) Update(ctx context.Context, id string, name, slug, description *string) error {
+	if slug != nil {
+		if pending, err := teardownPending(ctx, s.db, *slug); err != nil {
+			return err
+		} else if pending {
+			return ErrSlugTaken
+		}
+	}
 	var returned string
 	err := s.db.QueryRow(ctx, `
 		UPDATE projects SET

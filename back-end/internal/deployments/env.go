@@ -39,6 +39,59 @@ func (s *Store) SetEnv(ctx context.Context, projectID, name string, valueEnc []b
 	return out, err
 }
 
+type EnvItem struct {
+	Name     string
+	ValueEnc []byte
+}
+
+// SetEnvMany stores several encrypted values atomically, so a pasted .env
+// file is applied entirely or not at all.
+func (s *Store) SetEnvMany(ctx context.Context, projectID string, items []EnvItem, userID *string) ([]EnvVar, error) {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	out := make([]EnvVar, 0, len(items))
+	for _, item := range items {
+		if len(item.ValueEnc) == 0 {
+			return nil, fmt.Errorf("encrypted value for %s is empty", item.Name)
+		}
+		var v EnvVar
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO project_env_vars (project_id, name, value_enc, revision, updated_by)
+			VALUES ($1, $2, $3, gen_random_uuid(), $4)
+			ON CONFLICT (project_id, name) DO UPDATE SET
+				value_enc = EXCLUDED.value_enc,
+				revision = gen_random_uuid(),
+				updated_by = EXCLUDED.updated_by,
+				updated_at = now()
+			RETURNING name, revision::text, updated_by, updated_at`,
+			projectID, item.Name, item.ValueEnc, userID,
+		).Scan(&v.Name, &v.Revision, &v.UpdatedBy, &v.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// EncryptedEnvValue returns the stored ciphertext of one variable.
+func (s *Store) EncryptedEnvValue(ctx context.Context, projectID, name string) ([]byte, error) {
+	var value []byte
+	err := s.db.QueryRow(ctx, `
+		SELECT value_enc FROM project_env_vars WHERE project_id = $1 AND name = $2`,
+		projectID, name).Scan(&value)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrEnvNotFound
+	}
+	return value, err
+}
+
 func (s *Store) DeleteEnv(ctx context.Context, projectID, name string) error {
 	tag, err := s.db.Exec(ctx,
 		`DELETE FROM project_env_vars WHERE project_id = $1 AND name = $2`, projectID, name)
@@ -243,6 +296,8 @@ func (s *Store) LatestProjectContainers(ctx context.Context, projectID string) (
 			pids, status, health, restart_count
 		FROM container_samples
 		WHERE project_id = $1
+		  AND sampled_at = (SELECT max(sampled_at) FROM container_samples WHERE project_id = $1)
+		  AND sampled_at > now() - interval '5 minutes'
 		ORDER BY container_id, sampled_at DESC`, projectID)
 	if err != nil {
 		return nil, err
@@ -275,10 +330,10 @@ func (s *Store) ContainerSummary(ctx context.Context) (ContainerSummary, error) 
 	var out ContainerSummary
 	err := s.db.QueryRow(ctx, `
 		WITH latest AS (
-			SELECT DISTINCT ON (container_id)
-				container_id, status, cpu_pct, mem_used_bytes
+			SELECT container_id, status, cpu_pct, mem_used_bytes
 			FROM container_samples
-			ORDER BY container_id, sampled_at DESC
+			WHERE sampled_at = (SELECT max(sampled_at) FROM container_samples)
+			  AND sampled_at > now() - interval '5 minutes'
 		)
 		SELECT count(*)::int,
 		       count(*) FILTER (WHERE status = 'running')::int,

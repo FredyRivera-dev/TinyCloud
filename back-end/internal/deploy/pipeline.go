@@ -82,6 +82,7 @@ func (p *Pipeline) Run(ctx context.Context) {
 	go p.deployerHeartbeat(ctx)
 	go p.statsLoop(ctx)
 	go p.connectorLoop(ctx)
+	go p.commandLoop(ctx)
 
 	for {
 		select {
