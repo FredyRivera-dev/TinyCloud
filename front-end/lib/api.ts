@@ -9,6 +9,7 @@ export const API_URL =
 
 export type GlobalRole = "admin" | "user";
 export type ProjectRole = "owner" | "member";
+export type RuntimeState = "running" | "paused";
 
 export type User = {
   id: string;
@@ -31,6 +32,8 @@ export type Project = {
   member_count: number;
   /** Null only for global admins who are not members of the project. */
   my_role: ProjectRole | null;
+  /** Desired state. A paused project rejects deployments with a 409. */
+  runtime_state: RuntimeState;
 };
 
 export type Member = {
@@ -872,6 +875,7 @@ export type Deployment = {
   repo_full_name: string;
   branch: string;
   commit_sha: string;
+  commit_message: string;
   trigger: string;
   status: DeploymentStatus;
   phase: DeploymentPhase;
@@ -911,6 +915,8 @@ export type ProjectEnvVar = {
 
 export type ProjectEnv = {
   variables: ProjectEnvVar[];
+  /** True when a variable changed after the live deployment took its snapshot. */
+  pending_redeploy: boolean;
   deployer_online: boolean;
 };
 
@@ -1002,4 +1008,289 @@ export async function deleteProjectEnv(projectId: string, name: string): Promise
     { method: "DELETE", headers: authHeaders() },
     "Failed to delete environment variable",
   );
+}
+
+export async function revealProjectEnv(
+  projectId: string,
+  name: string,
+): Promise<{ name: string; value: string }> {
+  return apiFetch<{ name: string; value: string }>(
+    `/projects/${projectId}/env/${encodeURIComponent(name)}`,
+    { headers: authHeaders(), cache: "no-store" },
+    "Failed to reveal environment variable",
+  );
+}
+
+export async function bulkSetProjectEnv(
+  projectId: string,
+  variables: { name: string; value: string }[],
+): Promise<{ variables: ProjectEnvVar[] }> {
+  return apiFetch<{ variables: ProjectEnvVar[] }>(
+    `/projects/${projectId}/env/bulk`,
+    {
+      method: "POST",
+      headers: authHeaders(true),
+      body: JSON.stringify({ variables }),
+    },
+    "Failed to save environment variables",
+  );
+}
+
+// --- Overview, runtime control and instances ---
+
+export type DerivedStatus =
+  | "healthy"
+  | "starting"
+  | "degraded"
+  | "deploying"
+  | "needs_confirmation"
+  | "failed"
+  | "paused"
+  | "no_deployments"
+  | "unknown";
+
+export type ServiceHealth = "healthy" | "starting" | "unhealthy" | "failed" | "stopped";
+
+export type ServiceState = {
+  name: string;
+  state: ServiceHealth;
+};
+
+/** A deployment without its large config and compose payloads. */
+export type DeploymentBrief = {
+  id: string;
+  project_id: string;
+  project_name?: string;
+  project_slug?: string;
+  status: DeploymentStatus;
+  trigger: string;
+  branch: string;
+  commit_sha: string;
+  commit_message: string;
+  error?: string;
+  env_revision?: string;
+  created_at: string;
+  started_at?: string;
+  finished_at?: string;
+};
+
+export type ProjectCardData = Project & {
+  status: DerivedStatus;
+  services: ServiceState[];
+  last_deployment: DeploymentBrief | null;
+};
+
+export type HomeOverview = {
+  counts: {
+    projects: number;
+    services: number;
+    healthy: number;
+    deploying: number;
+    paused: number;
+    failed_24h: number;
+  };
+  deploying: string[];
+  failed: string[];
+  projects: ProjectCardData[];
+  recent_deployments: DeploymentBrief[];
+  deployer_online: boolean;
+  host: HostSample | null;
+};
+
+export type RuntimeAction = "pause" | "resume" | "restart" | "teardown";
+export type RuntimeCommandStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+
+export type RuntimeCommand = {
+  id: string;
+  project_id: string;
+  action: RuntimeAction;
+  status: RuntimeCommandStatus;
+  attempts: number;
+  max_attempts: number;
+  error?: string;
+  created_at: string;
+  started_at?: string;
+  finished_at?: string;
+};
+
+export type ProjectInstance = {
+  sampled_at: string;
+  container_id: string;
+  container_name: string;
+  service: string;
+  deployment_id?: string;
+  cpu_pct: number;
+  mem_used_bytes: number;
+  mem_limit_bytes: number;
+  net_rx_bytes: number;
+  net_tx_bytes: number;
+  pids: number;
+  status: string;
+  health: string;
+  restart_count: number;
+};
+
+export type ProjectDomain = {
+  id: string;
+  hostname: string;
+  kind: DomainRouteKind;
+  service?: string;
+  state?: string;
+};
+
+export type ProjectOverview = {
+  project: Project;
+  status: DerivedStatus;
+  services: ServiceState[];
+  source: ProjectSource | null;
+  domains: ProjectDomain[];
+  instances: ProjectInstance[];
+  usage: {
+    cpu_pct: number;
+    mem_used_bytes: number;
+    mem_limit_bytes: number;
+    instances: number;
+    running: number;
+  };
+  current_deployment: DeploymentBrief | null;
+  last_deployment: DeploymentBrief | null;
+  command: RuntimeCommand | null;
+  env: { count: number; pending_redeploy: boolean };
+  deployer_online: boolean;
+};
+
+export type ProjectStats = {
+  project_id: string;
+  hours: number;
+  deployer_online: boolean;
+  history: ProjectInstance[];
+};
+
+export type DeploymentEvent = {
+  id: number;
+  deployment_id: string;
+  level: string;
+  phase: string;
+  message: string;
+  created_at: string;
+};
+
+export async function getHomeOverview(): Promise<HomeOverview> {
+  return apiFetch<HomeOverview>(
+    "/overview",
+    { headers: authHeaders(), cache: "no-store" },
+    "Failed to load overview",
+  );
+}
+
+export async function getProjectOverview(projectId: string): Promise<ProjectOverview> {
+  return apiFetch<ProjectOverview>(
+    `/projects/${projectId}/overview`,
+    { headers: authHeaders(), cache: "no-store" },
+    "Failed to load project",
+  );
+}
+
+export async function getProjectStats(projectId: string, hours: number): Promise<ProjectStats> {
+  return apiFetch<ProjectStats>(
+    `/projects/${projectId}/stats?hours=${hours}`,
+    { headers: authHeaders(), cache: "no-store" },
+    "Failed to load project stats",
+  );
+}
+
+export async function runProjectCommand(
+  projectId: string,
+  action: "pause" | "resume" | "restart",
+): Promise<{ project_id: string; runtime_state: RuntimeState; command: RuntimeCommand }> {
+  return apiFetch(
+    `/projects/${projectId}/${action}`,
+    { method: "POST", headers: authHeaders(), cache: "no-store" },
+    `Failed to ${action} project`,
+  );
+}
+
+export async function listAllDeployments(params?: {
+  limit?: number;
+  status?: DeploymentStatus;
+  before?: string;
+}): Promise<DeploymentBrief[]> {
+  const query = new URLSearchParams();
+  if (params?.limit) query.set("limit", String(params.limit));
+  if (params?.status) query.set("status", params.status);
+  if (params?.before) query.set("before", params.before);
+  const suffix = query.toString() ? `?${query.toString()}` : "";
+  const data = await apiFetch<{ deployments: DeploymentBrief[] }>(
+    `/deployments${suffix}`,
+    { headers: authHeaders(), cache: "no-store" },
+    "Failed to load deployments",
+  );
+  return data.deployments;
+}
+
+export async function getDeploymentInstances(deploymentId: string): Promise<ProjectInstance[]> {
+  const data = await apiFetch<{ instances: ProjectInstance[] }>(
+    `/deployments/${deploymentId}/instances`,
+    { headers: authHeaders(), cache: "no-store" },
+    "Failed to load instances",
+  );
+  return data.instances;
+}
+
+/**
+ * Streams deployment events over SSE. EventSource cannot send an
+ * Authorization header, so this reads the stream with fetch. The promise
+ * resolves when the server reports the deployment is done.
+ */
+export async function streamDeploymentEvents(
+  deploymentId: string,
+  after: number,
+  onEvent: (event: DeploymentEvent) => void,
+  signal: AbortSignal,
+): Promise<"done" | "closed"> {
+  const res = await fetch(`${API_URL}/deployments/${deploymentId}/events?after=${after}`, {
+    headers: { ...authHeaders(), Accept: "text/event-stream" },
+    cache: "no-store",
+    signal,
+  });
+  if (res.status === 401) {
+    await handleUnauthorized(res);
+    throw new Error("Invalid or expired token");
+  }
+  if (!res.ok) throw await parseError(res, "Failed to load deployment events");
+
+  const contentType = res.headers.get("content-type") ?? "";
+  if (!contentType.includes("text/event-stream")) {
+    const data = (await res.json()) as { events?: DeploymentEvent[] };
+    for (const event of data.events ?? []) onEvent(event);
+    return "closed";
+  }
+  if (!res.body) return "closed";
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return "closed";
+    buffer += decoder.decode(value, { stream: true });
+    let boundary = buffer.indexOf("\n\n");
+    while (boundary !== -1) {
+      const frame = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      let eventName = "message";
+      const dataLines: string[] = [];
+      for (const line of frame.split("\n")) {
+        if (line.startsWith("event:")) eventName = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+      }
+      if (eventName === "done") return "done";
+      if (dataLines.length > 0) {
+        try {
+          onEvent(JSON.parse(dataLines.join("\n")) as DeploymentEvent);
+        } catch {}
+      }
+      boundary = buffer.indexOf("\n\n");
+    }
+  }
 }

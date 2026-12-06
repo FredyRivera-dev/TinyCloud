@@ -207,7 +207,7 @@ export function ProjectSourceCard({
             <div className="border-t border-border pt-4">
               <p className="text-sm font-medium">Deployments</p>
               <p className="text-xs text-muted-foreground">
-                Use the deployment panel below to build and release this repository.
+                Deploy from the project overview, or push to the linked branch to deploy automatically.
               </p>
             </div>
           </div>

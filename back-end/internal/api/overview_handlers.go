@@ -101,8 +101,10 @@ func (s *Server) handleHomeOverview(w http.ResponseWriter, r *http.Request) {
 		"deployer_online":    online,
 		"host":               nil,
 	}
-	if sample, err := s.stats.Latest(ctx); err == nil {
-		response["host"] = sample
+	if current.Role == "admin" {
+		if sample, err := s.stats.Latest(ctx); err == nil {
+			response["host"] = sample
+		}
 	}
 	writeJSON(w, http.StatusOK, response)
 }
