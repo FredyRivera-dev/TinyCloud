@@ -4,8 +4,6 @@
 
 <img src="images/tinycloud-brand.png" width="800" alt="TinyCloud" />
 
-**A self-hostable mini PaaS for Docker Compose apps.**
-
 Push to GitHub. TinyCloud builds your stack, routes it to a domain, and keeps it running on your own server.
 
 </div>
