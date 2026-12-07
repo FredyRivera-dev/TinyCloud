@@ -192,7 +192,7 @@ export function MembersCard({ project, canManage }: Props) {
                       <div className="flex items-center gap-1.5">
                         <span className="truncate text-sm font-medium">{m.display_name || m.username}</span>
                         {isSelf && (
-                          <span className="shrink-0 rounded-md bg-background px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                          <span className="shrink-0 rounded-md bg-background px-1.5 py-0.5 text-[10px] font-medium capitalize text-muted-foreground">
                             You
                           </span>
                         )}

@@ -140,7 +140,7 @@ export function ProjectActions({ redirectOnDeploy = true }: { redirectOnDeploy?:
         open={confirm === "pause"}
         onOpenChange={(open) => !open && setConfirm(null)}
         title="Pause project?"
-        description="All containers of this project are stopped and the project stops serving traffic. Deployments are blocked until you resume it. Data in volumes is kept."
+        description="All containers are stopped gracefully, which can take up to 30 seconds. The project stops serving traffic and deployments are blocked until you resume it. Data in volumes is kept."
         confirmLabel="Pause"
         onConfirm={() => command_("pause")}
       />
@@ -148,7 +148,7 @@ export function ProjectActions({ redirectOnDeploy = true }: { redirectOnDeploy?:
         open={confirm === "restart"}
         onOpenChange={(open) => !open && setConfirm(null)}
         title="Restart project?"
-        description="Every container is restarted in place. This does not rebuild images or apply new environment variables; deploy again for that."
+        description="Every container is restarted in place. This can take up to 30 seconds and does not rebuild images or apply new environment variables; deploy again for that."
         confirmLabel="Restart"
         onConfirm={() => command_("restart")}
       />

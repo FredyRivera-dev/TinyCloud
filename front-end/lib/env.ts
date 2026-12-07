@@ -5,7 +5,7 @@ export type EnvPair = { name: string; value: string };
 /** Parses the text of a .env file into name and value pairs. */
 export function parseDotenv(text: string): EnvPair[] {
   const pairs: EnvPair[] = [];
-  for (const rawLine of text.split(/\r?\n/)) {
+  for (const rawLine of text.replace(/^\uFEFF/, "").split(/\r?\n/)) {
     let line = rawLine.trim();
     if (!line || line.startsWith("#")) continue;
     if (line.startsWith("export ")) line = line.slice(7).trim();

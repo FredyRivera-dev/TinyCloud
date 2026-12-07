@@ -15,7 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { DerivedStatus, Project, ProjectCardData } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { Search, ViewGrid, List, RefreshDouble, Cloud, Plus } from "iconoir-react";
+import { Search, ViewGrid, List, RefreshDouble, Plus } from "iconoir-react";
 
 const CreateProjectDialog = dynamic(
   () => import("@/components/projects/CreateProjectDialog").then((m) => m.CreateProjectDialog),
@@ -96,69 +96,94 @@ export default function HomePage() {
     <div className="flex min-h-screen bg-background text-foreground">
       <AppSidebar active="projects" />
       <div className="flex min-h-screen min-w-0 flex-1 flex-col">
-        <AppHeader title="Projects" description="A mini-cloud for deploying your projects." showCreateProject={isAdmin} onCreateProject={() => setCreateOpen(true)} />
+        <AppHeader title="Overview" description="Projects and recent deployments." showCreateProject={isAdmin} onCreateProject={() => setCreateOpen(true)} />
         <main className="flex-1 bg-background">
-          <div className="mx-auto w-full max-w-6xl space-y-8 px-4 py-6 lg:px-6">
-            {data ? <KpiStrip data={data} /> : <Skeleton className="h-[118px] w-full rounded-xl" />}
+          <div className="mx-auto w-full max-w-6xl space-y-10 px-4 py-8 lg:px-6">
+            {data ? <KpiStrip data={data} /> : <Skeleton className="h-10 w-full" />}
 
-            <div className="space-y-4">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-                  <div className="relative w-full sm:w-[300px]">
-                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2" />
-                    <Input placeholder="Search projects" value={search} onChange={(e) => setSearch(e.target.value)} className="bg-card pl-8" />
-                  </div>
-                  <div className="flex items-center gap-1 overflow-x-auto" role="tablist" aria-label="Filter projects">
-                    {FILTERS.map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={filter === f.id}
-                        onClick={() => setFilter(f.id)}
-                        className={cn(
-                          "whitespace-nowrap rounded-md border px-3 py-1.5 font-mono text-[11px] uppercase tracking-wider outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
-                          filter === f.id
-                            ? "border-foreground bg-foreground text-background"
-                            : "border-border text-muted-foreground hover:text-foreground",
-                        )}
-                      >
-                        {f.label}
-                        {data && f.id !== "all" && countFor(f.id) > 0 ? ` ${countFor(f.id)}` : ""}
-                      </button>
-                    ))}
-                  </div>
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-baseline gap-2">
+                  <h2 className="text-sm font-medium">Projects</h2>
+                  {data && (
+                    <span className="text-xs text-muted-foreground">
+                      {filtered.length === projects.length ? projects.length : `${filtered.length} of ${projects.length}`}
+                    </span>
+                  )}
                 </div>
-                <div className="hidden items-center gap-1 rounded-md border border-border bg-card p-1 sm:flex">
-                  <Button variant={view === "grid" ? "secondary" : "ghost"} size="icon-xs" onClick={() => setView("grid")} aria-label="Grid view">
-                    <ViewGrid className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button variant={view === "list" ? "secondary" : "ghost"} size="icon-xs" onClick={() => setView("list")} aria-label="List view">
-                    <List className="h-3.5 w-3.5" />
-                  </Button>
+                <div className="flex items-center gap-2">
+                  <div className="relative w-full sm:w-[220px]">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      placeholder="Search projects"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      className="h-8 bg-transparent pl-8 text-xs"
+                    />
+                  </div>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={() => setView("grid")}
+                      aria-label="Grid view"
+                      className={view === "grid" ? "bg-muted text-foreground" : "text-muted-foreground"}
+                    >
+                      <ViewGrid className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={() => setView("list")}
+                      aria-label="List view"
+                      className={view === "list" ? "bg-muted text-foreground" : "text-muted-foreground"}
+                    >
+                      <List className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
                 </div>
               </div>
 
+              <div className="flex items-center gap-5 overflow-x-auto overflow-y-hidden border-b border-border" role="tablist" aria-label="Filter projects">
+                {FILTERS.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={filter === f.id}
+                    onClick={() => setFilter(f.id)}
+                    className={cn(
+                      "-mb-px whitespace-nowrap border-b-2 pb-2 text-xs outline-none transition-colors focus-visible:text-foreground",
+                      filter === f.id
+                        ? "border-foreground text-foreground"
+                        : "border-transparent text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {f.label}
+                    {data && f.id !== "all" && countFor(f.id) > 0 && (
+                      <span className="ml-1.5 text-muted-foreground">{countFor(f.id)}</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+
               {loading && !data ? (
-                <div className={view === "grid" ? "grid gap-4 sm:grid-cols-2 lg:grid-cols-3" : "flex flex-col gap-3"}>
+                <div className={view === "grid" ? "grid gap-4 sm:grid-cols-2 lg:grid-cols-3" : "space-y-2"}>
                   {[1, 2, 3].map((i) => (
-                    <Skeleton key={i} className="h-44 w-full rounded-xl" />
+                    <Skeleton key={i} className="h-40 w-full rounded-xl" />
                   ))}
                 </div>
               ) : error && !data ? (
-                <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+                <div className="flex flex-wrap items-center gap-3 border-y border-destructive/30 py-3 text-sm text-destructive">
                   {error}
-                  <Button variant="outline" size="sm" className="ml-3" onClick={() => void refresh()}>
+                  <Button variant="outline" size="sm" onClick={() => void refresh()}>
                     Retry
                   </Button>
                 </div>
               ) : filtered.length === 0 ? (
-                <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-card px-6 py-16 text-center">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-full bg-muted">
-                    <Cloud className="h-5 w-5" />
-                  </div>
-                  <h3 className="mt-4 text-sm font-semibold">{projects.length === 0 ? "No projects yet" : "No matching projects"}</h3>
-                  <p className="mt-1 max-w-sm text-sm text-muted-foreground">
+                <div className="border-y border-border px-6 py-16 text-center">
+                  <p className="text-sm font-medium">{projects.length === 0 ? "No projects yet" : "No matching projects"}</p>
+                  <p className="mx-auto mt-1 max-w-sm text-xs text-muted-foreground">
                     {projects.length > 0
                       ? search
                         ? `No results for "${search}"`
@@ -168,20 +193,26 @@ export default function HomePage() {
                         : "You are not a member of any project yet. Contact an admin."}
                   </p>
                   {isAdmin && projects.length === 0 && (
-                    <Button className="mt-4" onClick={() => setCreateOpen(true)}>
+                    <Button size="sm" className="mt-4 gap-1.5" onClick={() => setCreateOpen(true)}>
                       <Plus className="h-4 w-4" />
                       Create project
                     </Button>
                   )}
                 </div>
               ) : (
-                <div className={view === "grid" ? "grid gap-4 sm:grid-cols-2 lg:grid-cols-3" : "flex flex-col gap-3"}>
+                <div
+                  className={
+                    view === "grid"
+                      ? "grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
+                      : "divide-y divide-border border-y border-border"
+                  }
+                >
                   {filtered.map((p) => (
                     <ProjectCard key={p.id} project={p} view={view} isAdmin={isAdmin} onAddMember={setAddMemberTarget} onDelete={setDeleteTarget} />
                   ))}
                 </div>
               )}
-            </div>
+            </section>
 
             {data && <RecentDeployments deployments={data.recent_deployments} />}
           </div>

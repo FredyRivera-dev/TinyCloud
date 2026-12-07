@@ -1,18 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ProjectNotices } from "@/components/projects/ProjectNotices";
 import { useLoadedProject } from "@/components/projects/ProjectProvider";
 import { EnvVarDialog } from "@/components/deployments/EnvVarDialog";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { deleteProjectEnv, getProjectEnv, revealProjectEnv, type ProjectEnv, type ProjectEnvVar } from "@/lib/api";
+import { ENV_NAME_PATTERN, parseDotenv, type EnvPair } from "@/lib/env";
 import { timeAgo } from "@/lib/format";
-import { CheckCircle, EditPencil, Eye, EyeClosed, Key, Lock, MoreVert, Plus, Search, Trash } from "iconoir-react";
+import { CheckCircle, EditPencil, Eye, EyeClosed, Lock, MoreVert, Plus, Search, Trash, Upload } from "iconoir-react";
 
 const MASK = "••••••••••••";
 
@@ -28,6 +28,8 @@ export default function EnvironmentVariablesPage() {
   const [deleting, setDeleting] = useState<ProjectEnvVar | null>(null);
   const [revealed, setRevealed] = useState<Record<string, string>>({});
   const [revealing, setRevealing] = useState<string | null>(null);
+  const [importedRows, setImportedRows] = useState<EnvPair[] | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
     try {
@@ -76,11 +78,45 @@ export default function EnvironmentVariablesPage() {
     await Promise.all([load(), refresh()]);
   }
 
+  async function handleEnvFile(file: File) {
+    setError(null);
+    setNotice(null);
+    if (file.size > 256 * 1024) {
+      setError("The .env file must be 256 KiB or smaller.");
+      return;
+    }
+    try {
+      const text = await file.text();
+      const pairs = parseDotenv(text);
+      if (pairs.length === 0) {
+        setError("No variables were found in that file.");
+        return;
+      }
+      const byName = new Map<string, EnvPair>();
+      for (const pair of pairs) {
+        if (ENV_NAME_PATTERN.test(pair.name)) byName.set(pair.name, pair);
+      }
+      if (byName.size === 0) {
+        setError("No valid variable names were found in that file.");
+        return;
+      }
+      if (byName.size > 200) {
+        setError("A .env file can contain at most 200 variables.");
+        return;
+      }
+      setImportedRows([...byName.values()]);
+      setEditing(null);
+      setDialogOpen(true);
+    } catch {
+      setError("Could not read that file.");
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="space-y-1">
-          <h1 className="text-2xl font-semibold tracking-tight">Environment Variables</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">Environment variables</h1>
           <p className="max-w-2xl text-sm text-muted-foreground">
             Values are encrypted at rest and injected by the deployer at deployment time. Variables from the repository{" "}
             <span className="font-mono text-xs">.env</span> and <span className="font-mono text-xs">env_file</span> are
@@ -88,17 +124,35 @@ export default function EnvironmentVariablesPage() {
           </p>
         </div>
         {canManage && (
-          <Button
-            size="sm"
-            className="gap-1.5"
-            onClick={() => {
-              setEditing(null);
-              setDialogOpen(true);
-            }}
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Add variable
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".env,text/plain"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) void handleEnvFile(file);
+              }}
+            />
+            <Button variant="outline" size="sm" className="gap-1.5" onClick={() => fileInputRef.current?.click()}>
+              <Upload className="h-3.5 w-3.5" />
+              Import .env
+            </Button>
+            <Button
+              size="sm"
+              className="gap-1.5"
+              onClick={() => {
+                setImportedRows(null);
+                setEditing(null);
+                setDialogOpen(true);
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add variable
+            </Button>
+          </div>
         )}
       </div>
 
@@ -119,7 +173,7 @@ export default function EnvironmentVariablesPage() {
         <Input placeholder="Search variables" value={search} onChange={(e) => setSearch(e.target.value)} className="bg-card pl-8" />
       </div>
 
-      <Card className="overflow-hidden p-0">
+      <div className="border-y border-border">
         {data === null ? (
           <div className="space-y-px p-4">
             {[1, 2, 3].map((i) => (
@@ -129,14 +183,14 @@ export default function EnvironmentVariablesPage() {
         ) : variables.length === 0 ? (
           <div className="flex flex-col items-center px-6 py-14 text-center">
             <div className="flex h-10 w-10 items-center justify-center rounded-full bg-muted">
-              <Key className="h-5 w-5" />
+              <Lock className="h-5 w-5" />
             </div>
             <p className="mt-3 text-sm font-medium">
               {data.variables.length === 0 ? "No environment variables yet" : "No variables match your search"}
             </p>
             <p className="mt-1 max-w-sm text-xs text-muted-foreground">
               {data.variables.length === 0
-                ? "Add every variable your Compose file needs before deploying."
+                ? "Add every variable your Compose file needs, or import them from a .env file."
                 : "Try a different name."}
             </p>
           </div>
@@ -200,14 +254,18 @@ export default function EnvironmentVariablesPage() {
             ))}
           </div>
         )}
-      </Card>
+      </div>
 
       <EnvVarDialog
         open={dialogOpen}
-        onOpenChange={setDialogOpen}
+        onOpenChange={(open) => {
+          setDialogOpen(open);
+          if (!open) setImportedRows(null);
+        }}
         projectId={projectId}
         existing={(data?.variables ?? []).map((v) => v.name)}
         editing={editing}
+        initialRows={importedRows ?? undefined}
         canReveal={canManage}
         onSaved={(count) => void afterChange(`${count} variable${count === 1 ? "" : "s"} saved. Redeploy to apply the changes.`)}
       />

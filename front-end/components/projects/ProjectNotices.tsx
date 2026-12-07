@@ -44,6 +44,10 @@ export function ProjectNotices({ showEnv = true }: { showEnv?: boolean }) {
 
   const paused = overview.project.runtime_state === "paused";
   const command = overview.command;
+  const commandActive = command?.status === "queued" || command?.status === "running";
+  const pausing = paused && command?.action === "pause" && commandActive;
+  const restarting = commandActive && command?.action === "restart";
+  const resuming = commandActive && command?.action === "resume";
   const failedCommand = command?.status === "failed" ? command : null;
   const canRedeploy = canManage && !paused && overview.source?.status === "active" && overview.status !== "deploying";
 
@@ -84,8 +88,28 @@ export function ProjectNotices({ showEnv = true }: { showEnv?: boolean }) {
   }
   if (paused) {
     notices.push(
-      <Notice key="paused" tone="muted" icon={<Pause className="h-4 w-4" />}>
-        This project is paused. Its containers are stopped and deployments are blocked until you resume it.
+      <Notice
+        key="paused"
+        tone={pausing ? "amber" : "muted"}
+        icon={pausing ? <RefreshDouble className="h-4 w-4 animate-spin" /> : <Pause className="h-4 w-4" />}
+      >
+        {pausing
+          ? "Pausing this project. Its containers are stopping gracefully; this can take up to 30 seconds."
+          : "This project is paused. Its containers are stopped and deployments are blocked until you resume it."}
+      </Notice>,
+    );
+  }
+  if (restarting) {
+    notices.push(
+      <Notice key="restarting" tone="amber" icon={<RefreshDouble className="h-4 w-4 animate-spin" />}>
+        Restarting this project. Containers restart in place; this can take up to 30 seconds.
+      </Notice>,
+    );
+  }
+  if (resuming) {
+    notices.push(
+      <Notice key="resuming" tone="amber" icon={<RefreshDouble className="h-4 w-4 animate-spin" />}>
+        Resuming this project. Containers are starting again; this can take a few seconds.
       </Notice>,
     );
   }

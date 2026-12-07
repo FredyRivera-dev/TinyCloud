@@ -22,13 +22,13 @@ type Tab = "logs" | "instances" | "changes";
 function Meta({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="min-w-0 space-y-1">
-      <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{label}</p>
+      <p className="text-xs text-muted-foreground">{label}</p>
       <div className="truncate text-sm">{children}</div>
     </div>
   );
 }
 
-function InstancesTab({ deploymentId, live }: { deploymentId: string; live: boolean }) {
+function InstancesTab({ deploymentId, live, paused }: { deploymentId: string; live: boolean; paused: boolean }) {
   const [instances, setInstances] = useState<ProjectInstance[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -53,6 +53,7 @@ function InstancesTab({ deploymentId, live }: { deploymentId: string; live: bool
   return (
     <InstancesTable
       instances={instances}
+      paused={paused}
       showSeenAt
       emptyMessage="No instances were recorded for this deployment. They appear once its containers start."
     />
@@ -151,7 +152,7 @@ export default function DeploymentDetailPage() {
               <span className="font-mono">{shortSha(deployment.commit_sha)}</span>
               <span>{deployment.branch}</span>
               {isCurrent && (
-                <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
+                <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
                   Current
                 </span>
               )}
@@ -171,46 +172,44 @@ export default function DeploymentDetailPage() {
         <p className="text-xs font-medium text-amber-600 dark:text-amber-400">Cancellation requested</p>
       )}
 
-      <Card>
-        <CardContent className="grid grid-cols-2 gap-5 py-5 md:grid-cols-4">
-          <Meta label="Duration">{formatDuration(deployment.started_at ?? deployment.created_at, deployment.finished_at)}</Meta>
-          <Meta label="Trigger">
-            <span className="capitalize">{deployment.trigger}</span>
-          </Meta>
-          <Meta label="Phase">
-            <span className="capitalize">{deployment.phase}</span>
-          </Meta>
-          <Meta label="Created">{formatDateTime(deployment.created_at)}</Meta>
-          <Meta label="Repository">{deployment.repo_full_name || "-"}</Meta>
-          <Meta label="Environment">
-            <span className="font-mono">{deployment.env_revision ? deployment.env_revision.slice(0, 8) : "-"}</span>
-          </Meta>
-          <Meta label="Based on">
-            {deployment.base_deployment_id ? (
-              <Link
-                href={`/projects/${projectId}/deployments/${deployment.base_deployment_id}`}
-                className="font-mono underline underline-offset-2"
-              >
-                {deployment.base_deployment_id.slice(0, 8)}
-              </Link>
-            ) : (
-              "-"
-            )}
-          </Meta>
-          <Meta label="Rollback of">
-            {deployment.rollback_of ? (
-              <Link
-                href={`/projects/${projectId}/deployments/${deployment.rollback_of}`}
-                className="font-mono underline underline-offset-2"
-              >
-                {deployment.rollback_of.slice(0, 8)}
-              </Link>
-            ) : (
-              "-"
-            )}
-          </Meta>
-        </CardContent>
-      </Card>
+      <div className="grid grid-cols-2 gap-5 border-y border-border py-4 md:grid-cols-4">
+        <Meta label="Duration">{formatDuration(deployment.started_at ?? deployment.created_at, deployment.finished_at)}</Meta>
+        <Meta label="Trigger">
+          <span className="capitalize">{deployment.trigger}</span>
+        </Meta>
+        <Meta label="Phase">
+          <span className="capitalize">{deployment.phase}</span>
+        </Meta>
+        <Meta label="Created">{formatDateTime(deployment.created_at)}</Meta>
+        <Meta label="Repository">{deployment.repo_full_name || "-"}</Meta>
+        <Meta label="Environment">
+          <span className="font-mono">{deployment.env_revision ? deployment.env_revision.slice(0, 8) : "-"}</span>
+        </Meta>
+        <Meta label="Based on">
+          {deployment.base_deployment_id ? (
+            <Link
+              href={`/projects/${projectId}/deployments/${deployment.base_deployment_id}`}
+              className="font-mono underline underline-offset-2"
+            >
+              {deployment.base_deployment_id.slice(0, 8)}
+            </Link>
+          ) : (
+            "-"
+          )}
+        </Meta>
+        <Meta label="Rollback of">
+          {deployment.rollback_of ? (
+            <Link
+              href={`/projects/${projectId}/deployments/${deployment.rollback_of}`}
+              className="font-mono underline underline-offset-2"
+            >
+              {deployment.rollback_of.slice(0, 8)}
+            </Link>
+          ) : (
+            "-"
+          )}
+        </Meta>
+      </div>
 
       <div className="space-y-4">
         <div className="flex gap-1 border-b border-border">
@@ -234,7 +233,7 @@ export default function DeploymentDetailPage() {
         </div>
 
         {tab === "logs" && <LogsPanel key={deployment.id} deploymentId={deployment.id} follow={!!inFlight} />}
-        {tab === "instances" && <InstancesTab deploymentId={deployment.id} live={isCurrent || !!inFlight} />}
+        {tab === "instances" && <InstancesTab deploymentId={deployment.id} live={isCurrent || !!inFlight} paused={paused} />}
         {tab === "changes" && (
           <div className="space-y-4">
             <ChangePlan plan={deployment.change_plan} />

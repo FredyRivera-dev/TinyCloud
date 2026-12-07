@@ -43,6 +43,7 @@ type DeploymentBrief struct {
 	ProjectID     string     `json:"project_id"`
 	ProjectName   string     `json:"project_name,omitempty"`
 	ProjectSlug   string     `json:"project_slug,omitempty"`
+	RepoFullName  string     `json:"repo_full_name"`
 	Status        Status     `json:"status"`
 	Trigger       string     `json:"trigger"`
 	Branch        string     `json:"branch"`
@@ -143,12 +144,12 @@ func ServiceStateFor(status, health, runtimeState string) string {
 }
 
 const briefColumns = `
-	d.id, d.project_id, p.name, p.slug, d.status, d.trigger, d.branch, d.commit_sha,
+	d.id, d.project_id, p.name, p.slug, d.repo_full_name, d.status, d.trigger, d.branch, d.commit_sha,
 	d.commit_message, d.error, d.env_revision, d.created_at, d.started_at, d.finished_at`
 
 func scanBrief(row rowScanner) (DeploymentBrief, error) {
 	var b DeploymentBrief
-	err := row.Scan(&b.ID, &b.ProjectID, &b.ProjectName, &b.ProjectSlug, &b.Status, &b.Trigger,
+	err := row.Scan(&b.ID, &b.ProjectID, &b.ProjectName, &b.ProjectSlug, &b.RepoFullName, &b.Status, &b.Trigger,
 		&b.Branch, &b.CommitSHA, &b.CommitMessage, &b.Error, &b.EnvRevision,
 		&b.CreatedAt, &b.StartedAt, &b.FinishedAt)
 	return b, err

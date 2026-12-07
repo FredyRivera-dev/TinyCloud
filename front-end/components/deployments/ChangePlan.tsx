@@ -31,7 +31,7 @@ export function ChangePlan({ plan }: { plan?: DeploymentChangePlan | null }) {
             <li key={`${change.code}-${index}`} className="flex items-start gap-2 text-xs text-muted-foreground">
               <span
                 className={cn(
-                  "shrink-0 font-mono text-[10px] uppercase",
+                  "shrink-0 text-[10px] font-medium capitalize",
                   SEVERITY_STYLES[change.severity] ?? "text-muted-foreground",
                 )}
               >

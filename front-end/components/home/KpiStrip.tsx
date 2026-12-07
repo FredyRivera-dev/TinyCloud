@@ -1,56 +1,38 @@
 import type { HomeOverview } from "@/lib/api";
 import { StatusDot } from "@/components/status/status";
 
-function Cell({ label, children, hint }: { label: string; children: React.ReactNode; hint: string }) {
-  return (
-    <div className="space-y-2 px-5 py-4">
-      <p className="font-mono text-[11px] uppercase tracking-wider text-muted-foreground">{label}</p>
-      <div className="flex items-center gap-2 text-3xl font-semibold tracking-tight">{children}</div>
-      <p className="truncate text-xs text-muted-foreground" title={hint}>
-        {hint}
-      </p>
-    </div>
-  );
-}
-
-function names(list: string[]) {
-  if (list.length === 0) return "None";
-  const head = list.slice(0, 2).join(" · ");
-  return list.length > 2 ? `${head} +${list.length - 2}` : head;
-}
-
 export function KpiStrip({ data }: { data: HomeOverview }) {
   const { counts, host } = data;
-  const memGb = host ? host.mem_used_mb / 1024 : 0;
-  const memTotalGb = host ? host.mem_total_mb / 1024 : 0;
+  const memUsed = host ? host.mem_used_mb / 1024 : 0;
+  const memTotal = host ? host.mem_total_mb / 1024 : 0;
 
   return (
-    <div className="grid grid-cols-2 divide-border overflow-hidden rounded-xl border border-border bg-card md:grid-cols-4 md:divide-x [&>*:nth-child(-n+2)]:border-b [&>*:nth-child(-n+2)]:border-border md:[&>*:nth-child(-n+2)]:border-b-0">
-      <Cell label="Services" hint={`Across ${counts.projects} project${counts.projects === 1 ? "" : "s"}`}>
-        {counts.services}
-      </Cell>
-      <Cell label="Deploying" hint={names(data.deploying)}>
-        {counts.deploying > 0 && <StatusDot tone="amber" pulse className="h-2.5 w-2.5" />}
-        {counts.deploying}
-      </Cell>
-      <Cell label="Failed · 24h" hint={names(data.failed)}>
-        {counts.failed_24h > 0 && <StatusDot tone="red" className="h-2.5 w-2.5" />}
-        {counts.failed_24h}
-      </Cell>
-      {host ? (
-        <Cell
-          label="Host"
-          hint={`RAM ${memGb.toFixed(1)} / ${memTotalGb.toFixed(1)} GB · ${data.deployer_online ? "Deployer online" : "Deployer offline"}`}
-        >
-          <StatusDot tone={data.deployer_online ? "green" : "amber"} className="h-2.5 w-2.5" />
-          {host.cpu_usage_pct.toFixed(0)}
-          <span className="text-base font-normal text-muted-foreground">% CPU</span>
-        </Cell>
-      ) : (
-        <Cell label="Deployer" hint={data.deployer_online ? "Accepting deployments" : "Deployments are waiting"}>
-          <StatusDot tone={data.deployer_online ? "green" : "amber"} className="h-2.5 w-2.5" />
-          <span className="text-xl">{data.deployer_online ? "Online" : "Offline"}</span>
-        </Cell>
+    <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-border pb-5 text-xs text-muted-foreground">
+      <span>
+        <span className="font-medium text-foreground">{counts.projects}</span> project{counts.projects === 1 ? "" : "s"}
+      </span>
+      <span>
+        <span className="font-medium text-foreground">{counts.services}</span> service{counts.services === 1 ? "" : "s"}
+      </span>
+      {counts.deploying > 0 && (
+        <span className="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
+          <StatusDot tone="amber" pulse />
+          {counts.deploying} deploying
+        </span>
+      )}
+      {counts.failed_24h > 0 && (
+        <span className="inline-flex items-center gap-1.5 text-red-600 dark:text-red-400">
+          <StatusDot tone="red" />
+          {counts.failed_24h} failed in 24h
+        </span>
+      )}
+      {counts.paused > 0 && <span>{counts.paused} paused</span>}
+      {host && (
+        <span className="ml-auto font-mono text-[11px]">
+          {host.cpu_usage_pct.toFixed(0)}% CPU
+          <span className="px-1.5 text-muted-foreground/50">·</span>
+          {memUsed.toFixed(1)} / {memTotal.toFixed(1)} GB
+        </span>
       )}
     </div>
   );

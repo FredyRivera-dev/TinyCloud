@@ -292,6 +292,52 @@ func TestDeleteProjectQueuesTeardown(t *testing.T) {
 	}
 }
 
+func TestDeleteProjectReleasesRepoBranch(t *testing.T) {
+	f := newFixture(t)
+	first := f.project(slug("rel-a"))
+	second := f.project(slug("rel-b"))
+
+	installationID := time.Now().UnixNano()
+	if _, err := f.pool.Exec(f.ctx, `
+		INSERT INTO github_installations
+			(installation_id, account_github_id, account_login, account_type)
+		VALUES ($1, $1, $2, 'User')`, installationID, "rel"+slug("")); err != nil {
+		t.Fatalf("insert installation: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = f.pool.Exec(f.ctx, `DELETE FROM project_sources WHERE installation_id = $1`, installationID)
+		_, _ = f.pool.Exec(f.ctx, `DELETE FROM github_installations WHERE installation_id = $1`, installationID)
+	})
+
+	link := func(projectID string) error {
+		_, err := f.pool.Exec(f.ctx, `
+			INSERT INTO project_sources
+				(project_id, installation_id, github_repo_id, repo_full_name, branch, status, config_sha, created_by)
+			VALUES ($1, $2, $3, 'acme/web', 'main', 'active', '', $4)`,
+			projectID, installationID, installationID, f.userID)
+		return err
+	}
+
+	if err := link(first.ID); err != nil {
+		t.Fatalf("link first project: %v", err)
+	}
+	if _, err := f.store.DeleteProject(f.ctx, first.ID, &f.userID); err != nil {
+		t.Fatalf("delete first project: %v", err)
+	}
+	var sources int
+	if err := f.pool.QueryRow(f.ctx,
+		`SELECT count(*) FROM project_sources WHERE project_id = $1`, first.ID,
+	).Scan(&sources); err != nil {
+		t.Fatalf("count sources: %v", err)
+	}
+	if sources != 0 {
+		t.Fatalf("deleted project must release its repository link, found %d", sources)
+	}
+	if err := link(second.ID); err != nil {
+		t.Fatalf("link second project to the same repository and branch: %v", err)
+	}
+}
+
 func TestTeardownWaitsForRunningDeployment(t *testing.T) {
 	f := newFixture(t)
 	p := f.project(slug("wait"))

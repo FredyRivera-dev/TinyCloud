@@ -206,8 +206,14 @@ func (s *Store) Update(ctx context.Context, id string, name, slug, description *
 }
 
 func (s *Store) SoftDelete(ctx context.Context, id string) error {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	var returned string
-	err := s.db.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		UPDATE projects SET deleted_at = now(), updated_at = now()
 		WHERE id = $1 AND deleted_at IS NULL
 		RETURNING id`, id,
@@ -215,7 +221,15 @@ func (s *Store) SoftDelete(ctx context.Context, id string) error {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	// Release the repository link so its (github_repo_id, branch) uniqueness
+	// does not block linking the same branch to a new project.
+	if _, err := tx.Exec(ctx, `DELETE FROM project_sources WHERE project_id = $1`, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Store) ListMembers(ctx context.Context, projectID string) ([]Member, error) {

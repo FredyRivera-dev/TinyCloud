@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { StatsAreaChart } from "@/components/stats/StatsAreaChart";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { getProjectStats, type ProjectInstance } from "@/lib/api";
 import { buildServiceSeries, formatClock } from "@/lib/stats";
 import { usePolling } from "@/hooks/usePolling";
@@ -42,29 +41,27 @@ export function ProjectResources({ projectId }: { projectId: string }) {
   const tick = useCallback((value: string) => formatClock(value, hours), [hours]);
 
   return (
-    <Card>
-      <CardHeader>
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1.5">
-            <CardTitle className="text-base font-semibold tracking-tight">Resource usage</CardTitle>
-            <CardDescription>CPU and memory per service, sampled every 30 seconds.</CardDescription>
-          </div>
-          <div className="flex items-center gap-1 rounded-md border border-border bg-card p-1">
-            {RANGES.map((range) => (
-              <Button
-                key={range.hours}
-                variant={hours === range.hours ? "secondary" : "ghost"}
-                size="xs"
-                onClick={() => setHours(range.hours)}
-                className={cn("min-w-9")}
-              >
-                {range.label}
-              </Button>
-            ))}
-          </div>
+    <section className="border-t border-border pt-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1">
+          <h2 className="text-sm font-medium">Resource usage</h2>
+          <p className="text-xs text-muted-foreground">CPU and memory per service, sampled every 30 seconds.</p>
         </div>
-      </CardHeader>
-      <CardContent className="space-y-8">
+        <div className="flex items-center gap-1 rounded-md border border-border p-1">
+          {RANGES.map((range) => (
+            <Button
+              key={range.hours}
+              variant={hours === range.hours ? "secondary" : "ghost"}
+              size="xs"
+              onClick={() => setHours(range.hours)}
+              className={cn("min-w-9")}
+            >
+              {range.label}
+            </Button>
+          ))}
+        </div>
+      </div>
+      <div className="mt-4 space-y-8">
         {error && <p className="text-sm text-destructive">{error}</p>}
         {history === null ? (
           <div className="h-64 animate-pulse rounded-lg bg-muted/30" />
@@ -100,7 +97,7 @@ export function ProjectResources({ projectId }: { projectId: string }) {
             </div>
           </>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </section>
   );
 }

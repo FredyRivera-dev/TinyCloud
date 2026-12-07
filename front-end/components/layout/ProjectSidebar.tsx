@@ -3,7 +3,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ArrowLeft, Key, Rocket, Settings, ViewGrid } from "iconoir-react";
+import { ArrowLeft, Cube, Lock, Settings, ViewGrid } from "iconoir-react";
 import { cn } from "@/lib/utils";
 
 type Props = {
@@ -13,8 +13,8 @@ type Props = {
 
 const ITEMS = [
   { href: "", label: "Overview", icon: ViewGrid },
-  { href: "/deployments", label: "Deployments", icon: Rocket },
-  { href: "/environment-variables", label: "Environment Variables", icon: Key },
+  { href: "/deployments", label: "Deployments", icon: Cube },
+  { href: "/environment-variables", label: "Environment variables", icon: Lock },
   { href: "/settings", label: "Settings", icon: Settings },
 ] as const;
 
@@ -47,7 +47,7 @@ export function ProjectSidebar({ projectId, projectName }: Props) {
 
         <div className="my-1 h-px bg-border opacity-0 group-hover/sidebar:opacity-100 transition-opacity" />
 
-        <div className="mb-1 truncate px-2 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground opacity-0 group-hover/sidebar:opacity-100 transition-opacity whitespace-nowrap overflow-hidden">
+        <div className="mb-1 truncate px-2 text-xs font-medium text-muted-foreground opacity-0 group-hover/sidebar:opacity-100 transition-opacity whitespace-nowrap overflow-hidden">
           {projectName}
         </div>
 

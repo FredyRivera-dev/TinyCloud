@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils";
-import type { DerivedStatus, DeploymentStatus, ServiceHealth } from "@/lib/api";
+import type { DerivedStatus, DeploymentStatus } from "@/lib/api";
 
 type Tone = "green" | "amber" | "red" | "sky" | "muted";
 
@@ -40,14 +40,6 @@ const DEPLOYMENT_STATUS: Record<DeploymentStatus, { label: string; tone: Tone; p
   cancelled: { label: "Cancelled", tone: "muted" },
 };
 
-const SERVICE_STATUS: Record<ServiceHealth, { tone: Tone; pulse?: boolean }> = {
-  healthy: { tone: "green" },
-  starting: { tone: "amber", pulse: true },
-  unhealthy: { tone: "amber" },
-  failed: { tone: "red" },
-  stopped: { tone: "muted" },
-};
-
 export function StatusDot({
   tone,
   pulse,
@@ -85,20 +77,10 @@ export function DeploymentStatusLabel({ status, className }: { status: Deploymen
   );
 }
 
-export function ServiceChip({ name, state }: { name: string; state: ServiceHealth }) {
-  const meta = SERVICE_STATUS[state] ?? SERVICE_STATUS.stopped;
-  return (
-    <span
-      title={`${name}: ${state}`}
-      className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background/60 px-2 py-1 text-xs"
-    >
-      <StatusDot tone={meta.tone} pulse={meta.pulse} />
-      {name}
-    </span>
-  );
-}
-
-export function instanceTone(status: string, health: string): { tone: Tone; label: string; pulse?: boolean } {
+export function instanceTone(status: string, health: string, paused = false): { tone: Tone; label: string; pulse?: boolean } {
+  if (paused && (status === "exited" || status === "dead" || status === "created")) {
+    return { tone: "muted", label: "stopped" };
+  }
   if (status === "running") {
     if (health === "unhealthy") return { tone: "amber", label: "unhealthy" };
     if (health === "starting") return { tone: "amber", label: "starting", pulse: true };

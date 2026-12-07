@@ -1062,6 +1062,7 @@ export type DeploymentBrief = {
   project_id: string;
   project_name?: string;
   project_slug?: string;
+  repo_full_name: string;
   status: DeploymentStatus;
   trigger: string;
   branch: string;

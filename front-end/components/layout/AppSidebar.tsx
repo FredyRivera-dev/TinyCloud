@@ -21,7 +21,7 @@ export function AppSidebar({ active }: Props) {
           <Image src="/logo.svg" alt="TinyCloud" width={32} height={32} className="h-8 w-8 shrink-0" />
           <span className="hidden whitespace-nowrap text-sm font-semibold tracking-tight group-hover/sidebar:block">TinyCloud</span>
         </div>
-        <div className="mb-2 px-2 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground opacity-0 group-hover/sidebar:opacity-100 transition-opacity whitespace-nowrap overflow-hidden">
+        <div className="mb-2 px-2 text-xs font-medium text-muted-foreground opacity-0 group-hover/sidebar:opacity-100 transition-opacity whitespace-nowrap overflow-hidden">
           Overview
         </div>
         <Link

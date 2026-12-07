@@ -21,13 +21,14 @@ type Props = {
   projectId: string;
   existing: string[];
   editing: string | null;
+  initialRows?: EnvPair[];
   canReveal: boolean;
   onSaved: (count: number) => void;
 };
 
 const EMPTY: EnvPair = { name: "", value: "" };
 
-export function EnvVarDialog({ open, onOpenChange, projectId, existing, editing, canReveal, onSaved }: Props) {
+export function EnvVarDialog({ open, onOpenChange, projectId, existing, editing, initialRows, canReveal, onSaved }: Props) {
   const [rows, setRows] = useState<EnvPair[]>([{ ...EMPTY }]);
   const [loadingValue, setLoadingValue] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -38,7 +39,7 @@ export function EnvVarDialog({ open, onOpenChange, projectId, existing, editing,
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setError(null);
     if (!editing) {
-      setRows([{ ...EMPTY }]);
+      setRows(initialRows && initialRows.length > 0 ? initialRows.map((row) => ({ ...row })) : [{ ...EMPTY }]);
       return;
     }
     setRows([{ name: editing, value: "" }]);
@@ -56,7 +57,7 @@ export function EnvVarDialog({ open, onOpenChange, projectId, existing, editing,
     return () => {
       cancelled = true;
     };
-  }, [open, editing, canReveal, projectId]);
+  }, [open, editing, canReveal, projectId, initialRows]);
 
   function update(index: number, patch: Partial<EnvPair>) {
     setRows((prev) => prev.map((row, i) => (i === index ? { ...row, ...patch } : row)));
@@ -120,7 +121,9 @@ export function EnvVarDialog({ open, onOpenChange, projectId, existing, editing,
           <DialogDescription>
             {editing
               ? "Changes apply on the next deployment."
-              : "Paste the contents of a .env file into the first field to add several variables at once."}
+              : initialRows && initialRows.length > 0
+                ? "Review the variables imported from the file, then save."
+                : "Paste the contents of a .env file into the first field to add several variables at once."}
           </DialogDescription>
         </DialogHeader>
 

@@ -457,7 +457,7 @@ export default function DomainsPage() {
                               <div className="min-w-0 space-y-1.5">
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span className="text-sm font-medium">{domain.name}</span>
-                                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+                                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] capitalize text-muted-foreground">
                                     Cloudflare zone
                                   </span>
                                 </div>
@@ -480,7 +480,7 @@ export default function DomainsPage() {
                                         >
                                           {route.hostname}
                                         </a>
-                                        <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase tracking-wide">
+                                        <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] capitalize">
                                           {route.kind === "main" ? "main app" : "service"}
                                         </span>
                                         <span className="truncate">→ {route.target}</span>

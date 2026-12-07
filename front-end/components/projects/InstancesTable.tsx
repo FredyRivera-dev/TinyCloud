@@ -6,26 +6,28 @@ import type { ProjectInstance } from "@/lib/api";
 
 export function InstancesTable({
   instances,
+  paused = false,
   emptyMessage = "No instances are running yet.",
   showSeenAt = false,
 }: {
   instances: ProjectInstance[];
+  paused?: boolean;
   emptyMessage?: string;
   showSeenAt?: boolean;
 }) {
   if (instances.length === 0) {
     return (
-      <div className="rounded-lg border border-dashed border-border bg-muted/20 px-4 py-6 text-center text-sm text-muted-foreground">
+      <div className="border-y border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
         {emptyMessage}
       </div>
     );
   }
 
   return (
-    <div className="overflow-x-auto rounded-lg border border-border">
+    <div className="overflow-x-auto border-y border-border">
       <table className="w-full min-w-[640px] text-left text-sm">
         <thead>
-          <tr className="border-b border-border text-[11px] uppercase tracking-wider text-muted-foreground">
+          <tr className="border-b border-border text-xs text-muted-foreground">
             <th className="px-3 py-2 font-medium">Service</th>
             <th className="px-3 py-2 font-medium">Status</th>
             <th className="px-3 py-2 font-medium">CPU</th>
@@ -36,7 +38,7 @@ export function InstancesTable({
         </thead>
         <tbody className="divide-y divide-border">
           {instances.map((instance) => {
-            const tone = instanceTone(instance.status, instance.health);
+            const tone = instanceTone(instance.status, instance.health, paused);
             const limit = instance.mem_limit_bytes;
             const memPct = limit > 0 ? Math.min(100, (instance.mem_used_bytes / limit) * 100) : 0;
             return (

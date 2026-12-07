@@ -228,7 +228,7 @@ export function DomainUsageSection({
                         <OpenInWindow className="h-3 w-3 text-muted-foreground" />
                       </a>
                       {route.kind === "main" && (
-                        <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+                        <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-[10px] capitalize text-muted-foreground">
                           main
                         </span>
                       )}

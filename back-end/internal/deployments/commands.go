@@ -227,6 +227,13 @@ func (s *Store) DeleteProject(ctx context.Context, projectID string, requestedBy
 		return Command{}, err
 	}
 
+	// The source row holds the global (github_repo_id, branch) uniqueness that
+	// keeps two live projects from tracking the same branch. A deleted project
+	// must release it, otherwise the repository can never be linked again.
+	if _, err := tx.Exec(ctx, `DELETE FROM project_sources WHERE project_id = $1`, projectID); err != nil {
+		return Command{}, err
+	}
+
 	if err := cancelPendingDeployments(ctx, tx, projectID, "Cancelled because the project was deleted."); err != nil {
 		return Command{}, err
 	}

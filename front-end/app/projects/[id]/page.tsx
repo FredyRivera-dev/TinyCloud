@@ -7,7 +7,6 @@ import { ProjectNotices } from "@/components/projects/ProjectNotices";
 import { ProjectResources } from "@/components/projects/ProjectResources";
 import { useLoadedProject } from "@/components/projects/ProjectProvider";
 import { DeploymentStatusLabel, ProjectStatus } from "@/components/status/status";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { shortSha, timeAgo } from "@/lib/format";
 import { GitBranch, Globe, OpenNewWindow } from "iconoir-react";
 import { IoLogoGithub } from "react-icons/io";
@@ -20,7 +19,7 @@ const ROLE_STYLES: Record<string, string> = {
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="space-y-1.5">
-      <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{label}</p>
+      <p className="text-xs text-muted-foreground">{label}</p>
       <div className="text-sm">{children}</div>
     </div>
   );
@@ -33,7 +32,7 @@ export default function ProjectOverviewPage() {
   const description = project.description?.trim();
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2.5">
@@ -56,11 +55,9 @@ export default function ProjectOverviewPage() {
 
       <ProjectNotices />
 
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base font-semibold tracking-tight">Production</CardTitle>
-        </CardHeader>
-        <CardContent className="grid gap-6 md:grid-cols-2">
+      <section className="border-t border-border pt-6">
+        <h2 className="text-sm font-medium">Production</h2>
+        <div className="mt-4 grid gap-8 md:grid-cols-2">
           <div className="space-y-5">
             <Field label="Domains">
               {domains.length === 0 ? (
@@ -155,22 +152,20 @@ export default function ProjectOverviewPage() {
               )}
             </Field>
           </div>
-        </CardContent>
-      </Card>
+        </div>
+      </section>
 
-      <Card>
-        <CardHeader className="pb-3">
-          <div className="flex items-center justify-between gap-3">
-            <CardTitle className="text-base font-semibold tracking-tight">Instances</CardTitle>
-            <span className="text-xs text-muted-foreground">
-              {overview.usage.running} of {overview.usage.instances} running
-            </span>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <InstancesTable instances={instances} />
-        </CardContent>
-      </Card>
+      <section className="border-t border-border pt-6">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-sm font-medium">Instances</h2>
+          <span className="text-xs text-muted-foreground">
+            {overview.usage.running} of {overview.usage.instances} running
+          </span>
+        </div>
+        <div className="mt-3">
+          <InstancesTable instances={instances} paused={project.runtime_state === "paused"} />
+        </div>
+      </section>
 
       <ProjectResources projectId={project.id} />
     </div>
