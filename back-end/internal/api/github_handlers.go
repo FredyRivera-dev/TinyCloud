@@ -271,7 +271,7 @@ func (s *Server) enqueuePushDeployment(r *http.Request, body []byte) {
 	if !ok {
 		return
 	}
-	if err := s.github.CommitStatus(r.Context(), deployment.ProjectID, deployment.CommitSHA, "pending", "TinyCloud deployment queued"); err != nil {
+	if err := s.github.CommitStatus(r.Context(), deployment.ProjectID, deployment.ID, deployment.CommitSHA, "pending", "TinyCloud deployment queued"); err != nil {
 		s.logger.Warn("could not publish commit status", "error", err, "deployment_id", deployment.ID)
 	}
 	s.logger.Info("push deployment queued", "deployment_id", deployment.ID, "project_id", deployment.ProjectID, "sha", payload.After)
@@ -422,22 +422,23 @@ func (s *Server) handleProjectSourceCheck(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusForbidden, "forbidden", "Only admins and project owners can request deployments")
 		return
 	}
-	sha, err := s.github.BranchHead(r.Context(), project.ID)
+	head, err := s.github.BranchHead(r.Context(), project.ID)
 	if err != nil {
 		s.writeGitHubError(w, err)
 		return
 	}
 	deployment, err := s.deployments.Enqueue(r.Context(), deployments.EnqueueParams{
-		ProjectID:   project.ID,
-		CommitSHA:   sha,
-		Trigger:     "manual",
-		RequestedBy: &current.ID,
+		ProjectID:     project.ID,
+		CommitSHA:     head.SHA,
+		CommitMessage: head.Message,
+		Trigger:       "manual",
+		RequestedBy:   &current.ID,
 	})
 	if err != nil {
 		s.writeDeploymentError(w, err)
 		return
 	}
-	_ = s.github.CommitStatus(r.Context(), project.ID, sha, "pending", "TinyCloud deployment queued")
+	_ = s.github.CommitStatus(r.Context(), project.ID, deployment.ID, head.SHA, "pending", "TinyCloud deployment queued")
 	writeJSON(w, http.StatusAccepted, s.deploymentView(deployment))
 }
 

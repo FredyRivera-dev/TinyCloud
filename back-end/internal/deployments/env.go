@@ -263,17 +263,27 @@ func (s *Store) InsertContainerSamples(ctx context.Context, samples []ContainerS
 	}
 	batch := &pgx.Batch{}
 	for _, sample := range samples {
+		scope := sample.Scope
+		if scope == "" {
+			scope = "project"
+		}
 		batch.Queue(`
 			INSERT INTO container_samples (
 				sampled_at, container_id, project_id, deployment_id, service,
 				container_name, cpu_pct, mem_used_bytes, mem_limit_bytes,
-				net_rx_bytes, net_tx_bytes, pids, status, health, restart_count
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+				net_rx_bytes, net_tx_bytes, pids, status, health, restart_count, scope
+			)
+			SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16
+			WHERE $3::uuid IS NULL
+			   OR EXISTS (
+				SELECT 1 FROM projects
+				WHERE id = $3::uuid AND deleted_at IS NULL
+			   )
 			ON CONFLICT (sampled_at, container_id) DO NOTHING`,
 			sample.SampledAt, sample.ContainerID, sample.ProjectID, sample.DeploymentID,
 			sample.Service, sample.ContainerName, sample.CPUPercent,
 			sample.MemUsedBytes, sample.MemLimitBytes, sample.NetRXBytes, sample.NetTXBytes,
-			sample.PIDs, sample.Status, sample.Health, sample.RestartCount)
+			sample.PIDs, sample.Status, sample.Health, sample.RestartCount, scope)
 	}
 	return s.db.SendBatch(ctx, batch).Close()
 }
@@ -332,7 +342,8 @@ func (s *Store) ContainerSummary(ctx context.Context) (ContainerSummary, error) 
 		WITH latest AS (
 			SELECT container_id, status, cpu_pct, mem_used_bytes
 			FROM container_samples
-			WHERE sampled_at = (SELECT max(sampled_at) FROM container_samples)
+			WHERE scope = 'project'
+			  AND sampled_at = (SELECT max(sampled_at) FROM container_samples WHERE scope = 'project')
 			  AND sampled_at > now() - interval '5 minutes'
 		)
 		SELECT count(*)::int,

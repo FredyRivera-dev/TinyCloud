@@ -225,6 +225,7 @@ type ContainerRow struct {
 	Status        string    `json:"status"`
 	Health        string    `json:"health"`
 	RestartCount  int       `json:"restart_count"`
+	Scope         string    `json:"scope,omitempty"`
 }
 
 type ContainerSample struct {
@@ -243,6 +244,62 @@ type ContainerSample struct {
 	Status        string
 	Health        string
 	RestartCount  int
+	Scope         string
+}
+
+type VolumeSample struct {
+	SampledAt  time.Time
+	Scope      string
+	ProjectID  *string
+	Owner      string
+	VolumeName string
+	Bytes      int64
+}
+
+type VolumeRow struct {
+	SampledAt time.Time `json:"sampled_at"`
+	Bytes     int64     `json:"bytes"`
+	Volumes   int       `json:"volumes"`
+}
+
+type InfraVolumeUsage struct {
+	Bytes   int64 `json:"bytes"`
+	Volumes int   `json:"volumes"`
+}
+
+type ProjectUsage struct {
+	ProjectID    string  `json:"project_id"`
+	ProjectName  string  `json:"project_name"`
+	ProjectSlug  string  `json:"project_slug"`
+	CPUPercent   float64 `json:"cpu_pct"`
+	MemUsedBytes int64   `json:"mem_used_bytes"`
+	VolumeBytes  int64   `json:"volume_bytes"`
+	Containers   int     `json:"containers"`
+	Running      int     `json:"running"`
+}
+
+type DailyInfraUsage struct {
+	Day          time.Time `json:"day"`
+	Service      string    `json:"service"`
+	AvgCPUPct    float64   `json:"avg_cpu_pct"`
+	MaxCPUPct    float64   `json:"max_cpu_pct"`
+	AvgMemUsedMB float64   `json:"avg_mem_used_mb"`
+	MaxMemUsedMB float64   `json:"max_mem_used_mb"`
+	Samples      int       `json:"samples"`
+}
+
+type DailyProjectUsage struct {
+	Day            time.Time `json:"day"`
+	ProjectID      string    `json:"project_id"`
+	ProjectName    string    `json:"project_name"`
+	ProjectSlug    string    `json:"project_slug"`
+	AvgCPUPct      float64   `json:"avg_cpu_pct"`
+	MaxCPUPct      float64   `json:"max_cpu_pct"`
+	AvgMemUsedMB   float64   `json:"avg_mem_used_mb"`
+	MaxMemUsedMB   float64   `json:"max_mem_used_mb"`
+	AvgVolumeBytes float64   `json:"avg_volume_bytes"`
+	MaxVolumeBytes float64   `json:"max_volume_bytes"`
+	Samples        int       `json:"samples"`
 }
 
 type ConnectorStatus struct {

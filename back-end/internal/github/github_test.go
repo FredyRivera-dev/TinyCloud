@@ -108,7 +108,7 @@ func TestBuildManifest(t *testing.T) {
 		t.Fatalf("unexpected callback_urls: %v", decoded["callback_urls"])
 	}
 	permissions, ok := decoded["default_permissions"].(map[string]any)
-	if !ok || permissions["checks"] != "write" || permissions["contents"] != "read" {
+	if !ok || permissions["statuses"] != "write" || permissions["contents"] != "read" {
 		t.Fatalf("unexpected permissions: %v", decoded["default_permissions"])
 	}
 	events, ok := decoded["default_events"].([]any)
@@ -271,5 +271,19 @@ func TestGetRepoConfigMissingAndInvalid(t *testing.T) {
 				t.Fatalf("config present = %v, want %v", len(got.Config) > 0, test.wantConfig)
 			}
 		})
+	}
+}
+
+func TestCommitStatusTarget(t *testing.T) {
+	got := commitStatusTarget("https://cloud.example.com/", "project-1", "deployment-1")
+	want := "https://cloud.example.com/projects/project-1/deployments/deployment-1"
+	if got != want {
+		t.Fatalf("target = %q, want %q", got, want)
+	}
+	if got := commitStatusTarget("https://cloud.example.com", "project-1", ""); got != "" {
+		t.Fatalf("empty deployment must not build a target, got %q", got)
+	}
+	if got := commitStatusTarget("", "project-1", "deployment-1"); got != "" {
+		t.Fatalf("empty public URL must not build a target, got %q", got)
 	}
 }

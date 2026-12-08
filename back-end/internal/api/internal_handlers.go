@@ -202,7 +202,7 @@ func (s *Server) handleInternalGitHubStatus(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "bad_request", "Invalid commit status")
 		return
 	}
-	if err := s.github.CommitStatus(r.Context(), deployment.ProjectID, deployment.CommitSHA, req.State, req.Description); err != nil {
+	if err := s.github.CommitStatus(r.Context(), deployment.ProjectID, deployment.ID, deployment.CommitSHA, req.State, req.Description); err != nil {
 		if errors.Is(err, github.ErrNoApp) || errors.Is(err, github.ErrNotFound) ||
 			errors.Is(err, github.ErrSourceMissing) || errors.Is(err, github.ErrSourceInactive) ||
 			errors.Is(err, github.ErrInstallationUnavailable) || errors.Is(err, github.ErrRateLimited) {

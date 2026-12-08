@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type Docker struct {
@@ -14,25 +16,27 @@ type Docker struct {
 }
 
 type ContainerInfo struct {
-	ID            string
-	Name          string
-	Service       string
-	ProjectID     string
-	ProjectSlug   string
-	DeploymentID  string
-	Image         string
-	Status        string
-	Running       bool
-	Health        string
-	RestartCount  int
-	CPUPercent    float64
-	MemUsedBytes  int64
-	MemLimitBytes int64
-	NetRXBytes    int64
-	NetTXBytes    int64
-	PIDs          int
-	StartedAt     string
-	Labels        map[string]string
+	ID             string
+	Name           string
+	Service        string
+	ProjectID      string
+	ProjectSlug    string
+	DeploymentID   string
+	ComposeProject string
+	Image          string
+	Status         string
+	Running        bool
+	Infra          bool
+	Health         string
+	RestartCount   int
+	CPUPercent     float64
+	MemUsedBytes   int64
+	MemLimitBytes  int64
+	NetRXBytes     int64
+	NetTXBytes     int64
+	PIDs           int
+	StartedAt      string
+	Labels         map[string]string
 }
 
 type dockerPS struct {
@@ -51,6 +55,22 @@ type dockerStats struct {
 	MemUsage string `json:"MemUsage"`
 	PIDs     string `json:"PIDs"`
 	NetIO    string `json:"NetIO"`
+}
+
+type dockerSystemDF struct {
+	Volumes []dockerVolume `json:"Volumes"`
+}
+
+type dockerVolume struct {
+	Name   string `json:"Name"`
+	Labels string `json:"Labels"`
+	Size   string `json:"Size"`
+}
+
+type VolumeUsage struct {
+	Name   string
+	Labels map[string]string
+	Bytes  int64
 }
 
 type dockerInspect struct {
@@ -209,9 +229,13 @@ func (d *Docker) inspect(ctx context.Context, ids ...string) ([]ContainerInfo, e
 		if labels := row.Config.Labels; labels != nil {
 			info.Labels = labels
 			info.Service = labels["tinycloud.service"]
+			if info.Service == "" {
+				info.Service = labels["com.docker.compose.service"]
+			}
 			info.ProjectID = labels["tinycloud.project-id"]
 			info.ProjectSlug = labels["tinycloud.project"]
 			info.DeploymentID = labels["tinycloud.deployment-id"]
+			info.ComposeProject = labels["com.docker.compose.project"]
 		}
 		for _, network := range row.NetworkSettings.Networks {
 			info.NetRXBytes += network.RxBytes
@@ -240,18 +264,26 @@ func (d *Docker) Stats(ctx context.Context) ([]ContainerInfo, error) {
 		statsByID[row.ID[:min(12, len(row.ID))]] = row
 		ids = append(ids, row.ID)
 	}
+	infraIDs := d.infraContainerIDs(ctx)
 	// docker stats only reports running containers. Add the stopped ones that
-	// the platform manages so a paused or crashed service still shows up with
-	// its real state instead of vanishing from the samples.
-	if managed, err := d.runner().Run(ctx, "", "docker", "ps", "-a", "-q",
-		"--filter", "label=tinycloud.managed=true"); err == nil {
-		known := make(map[string]bool, len(ids))
-		for _, id := range ids {
-			known[id[:min(12, len(id))]] = true
-		}
-		for _, id := range splitLines(string(managed)) {
+	// the platform manages, plus every infra container, so paused or crashed
+	// services still show up with their real state instead of vanishing from
+	// the samples.
+	known := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		known[id[:min(12, len(id))]] = true
+	}
+	for _, extra := range []struct {
+		label string
+		ids   []string
+	}{
+		{label: "tinycloud.managed=true", ids: d.listContainerIDs(ctx, "label=tinycloud.managed=true")},
+		{label: "infra", ids: infraIDs},
+	} {
+		for _, id := range extra.ids {
 			if !known[id[:min(12, len(id))]] {
 				ids = append(ids, id)
+				known[id[:min(12, len(id))]] = true
 			}
 		}
 	}
@@ -259,8 +291,15 @@ func (d *Docker) Stats(ctx context.Context) ([]ContainerInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	// docker ps -q returns short ids while inspect returns the full id, so
+	// compare them with the same prefix.
+	infraSet := make(map[string]bool, len(infraIDs))
+	for _, id := range infraIDs {
+		infraSet[id[:min(12, len(id))]] = true
+	}
 	for i := range infos {
 		key := infos[i].ID[:min(12, len(infos[i].ID))]
+		infos[i].Infra = infraSet[key]
 		row, ok := statsByID[key]
 		if !ok {
 			continue
@@ -273,6 +312,81 @@ func (d *Docker) Stats(ctx context.Context) ([]ContainerInfo, error) {
 		infos[i].NetTXBytes = tx
 	}
 	return infos, nil
+}
+
+func (d *Docker) listContainerIDs(ctx context.Context, filter string) []string {
+	output, err := d.runner().Run(ctx, "", "docker", "ps", "-a", "-q", "--filter", filter)
+	if err != nil {
+		return nil
+	}
+	return splitLines(string(output))
+}
+
+// infraContainerIDs returns the containers that belong to the TinyCloud stack.
+// Explicit labels win. When they are absent, the deployer falls back to the
+// Compose project that owns its own container, which keeps the sampler working
+// for stacks deployed from another Compose file.
+func (d *Docker) infraContainerIDs(ctx context.Context) []string {
+	if ids := d.listContainerIDs(ctx, "label=tinycloud.infra=true"); len(ids) > 0 {
+		return ids
+	}
+	project := d.ownComposeProject(ctx)
+	if project == "" {
+		return nil
+	}
+	return d.listContainerIDs(ctx, "label=com.docker.compose.project="+project)
+}
+
+func (d *Docker) ownComposeProject(ctx context.Context) string {
+	hostname, err := os.Hostname()
+	if err != nil || strings.TrimSpace(hostname) == "" {
+		return ""
+	}
+	infos, err := d.inspect(ctx, hostname)
+	if err != nil || len(infos) == 0 {
+		return ""
+	}
+	return infos[0].ComposeProject
+}
+
+// VolumeUsage returns every named Docker volume with its current size. The
+// call can be expensive because the daemon walks each volume, so callers
+// should use it on a slower schedule than container sampling.
+func (d *Docker) VolumeUsage(ctx context.Context) ([]VolumeUsage, error) {
+	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	output, err := d.runner().Run(callCtx, "", "docker", "system", "df", "-v", "--format", "json")
+	if err != nil {
+		return nil, err
+	}
+	var report dockerSystemDF
+	if err := json.Unmarshal(output, &report); err != nil {
+		return nil, err
+	}
+	out := make([]VolumeUsage, 0, len(report.Volumes))
+	for _, volume := range report.Volumes {
+		out = append(out, VolumeUsage{
+			Name:   volume.Name,
+			Labels: parseDockerLabels(volume.Labels),
+			Bytes:  parseHumanBytes(volume.Size),
+		})
+	}
+	return out, nil
+}
+
+func parseDockerLabels(raw string) map[string]string {
+	out := make(map[string]string)
+	for _, pair := range strings.Split(raw, ",") {
+		key, value, ok := strings.Cut(strings.TrimSpace(pair), "=")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		if key != "" {
+			out[key] = strings.TrimSpace(value)
+		}
+	}
+	return out
 }
 
 func (d *Docker) ImageExists(ctx context.Context, reference string) bool {

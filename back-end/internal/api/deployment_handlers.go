@@ -79,23 +79,24 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request) 
 		s.writeDeploymentError(w, deployments.ErrProjectPaused)
 		return
 	}
-	sha, err := s.github.BranchHead(r.Context(), project.ID)
+	head, err := s.github.BranchHead(r.Context(), project.ID)
 	if err != nil {
 		s.writeGitHubError(w, err)
 		return
 	}
 	deployment, err := s.deployments.Enqueue(r.Context(), deployments.EnqueueParams{
-		ProjectID:   project.ID,
-		CommitSHA:   sha,
-		Trigger:     "manual",
-		RequestedBy: &current.ID,
+		ProjectID:     project.ID,
+		CommitSHA:     head.SHA,
+		CommitMessage: head.Message,
+		Trigger:       "manual",
+		RequestedBy:   &current.ID,
 	})
 	if err != nil {
 		s.writeDeploymentError(w, err)
 		return
 	}
-	_ = s.github.CommitStatus(r.Context(), project.ID, sha, "pending", "TinyCloud deployment queued")
-	s.logger.Info("deployment queued", "deployment_id", deployment.ID, "project_id", project.ID, "sha", sha)
+	_ = s.github.CommitStatus(r.Context(), project.ID, deployment.ID, head.SHA, "pending", "TinyCloud deployment queued")
+	s.logger.Info("deployment queued", "deployment_id", deployment.ID, "project_id", project.ID, "sha", head.SHA)
 	writeJSON(w, http.StatusAccepted, s.deploymentView(deployment))
 }
 
@@ -189,7 +190,7 @@ func (s *Server) handleCancelDeployment(w http.ResponseWriter, r *http.Request) 
 		s.writeDeploymentError(w, err)
 		return
 	}
-	_ = s.github.CommitStatus(r.Context(), deployment.ProjectID, deployment.CommitSHA, "error", "TinyCloud deployment cancelled")
+	_ = s.github.CommitStatus(r.Context(), deployment.ProjectID, deployment.ID, deployment.CommitSHA, "error", "TinyCloud deployment cancelled")
 	writeJSON(w, http.StatusAccepted, s.deploymentView(updated))
 }
 
@@ -222,7 +223,7 @@ func (s *Server) handleConfirmDeployment(w http.ResponseWriter, r *http.Request)
 		}
 		return
 	}
-	_ = s.github.CommitStatus(r.Context(), deployment.ProjectID, deployment.CommitSHA, "pending", "TinyCloud changes confirmed, deploying")
+	_ = s.github.CommitStatus(r.Context(), deployment.ProjectID, updated.ID, deployment.CommitSHA, "pending", "TinyCloud changes confirmed, deploying")
 	writeJSON(w, http.StatusAccepted, s.deploymentView(updated))
 }
 
@@ -240,7 +241,7 @@ func (s *Server) handleRollbackDeployment(w http.ResponseWriter, r *http.Request
 		s.writeDeploymentError(w, err)
 		return
 	}
-	_ = s.github.CommitStatus(r.Context(), project.ID, target.CommitSHA, "pending", "TinyCloud rollback queued")
+	_ = s.github.CommitStatus(r.Context(), project.ID, deployment.ID, target.CommitSHA, "pending", "TinyCloud rollback queued")
 	writeJSON(w, http.StatusAccepted, s.deploymentView(deployment))
 }
 
@@ -265,6 +266,12 @@ func (s *Server) handleProjectStats(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "Internal server error")
 		return
 	}
+	volumes, err := s.deployments.ProjectVolumeHistory(r.Context(), project.ID, hours)
+	if err != nil {
+		s.logger.Error("load project volume history failed", "error", err, "project_id", project.ID)
+		writeError(w, http.StatusInternalServerError, "internal", "Internal server error")
+		return
+	}
 	online, _ := s.deployments.DeployerOnline(r.Context(), deployerOnlineWindow)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"project_id":      project.ID,
@@ -272,6 +279,7 @@ func (s *Server) handleProjectStats(w http.ResponseWriter, r *http.Request) {
 		"hours":           hours,
 		"containers":      latest,
 		"history":         history,
+		"volumes":         volumes,
 	})
 }
 

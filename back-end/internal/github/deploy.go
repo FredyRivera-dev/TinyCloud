@@ -52,24 +52,33 @@ func (s *Service) sourceContext(ctx context.Context, projectID string) (*Project
 	return &source, app, &inst, nil
 }
 
+// BranchCommit is the commit currently at the top of the linked branch.
+type BranchCommit struct {
+	SHA     string
+	Message string
+}
+
 // BranchHead returns the current commit at the linked branch. Deployment
-// creation stores this SHA; the deployer re-verifies that the SHA is still
-// reachable from the branch before using it.
-func (s *Service) BranchHead(ctx context.Context, projectID string) (string, error) {
+// creation stores this SHA and message; the deployer re-verifies that the SHA
+// is still reachable from the branch before using it.
+func (s *Service) BranchHead(ctx context.Context, projectID string) (BranchCommit, error) {
 	source, app, _, err := s.sourceContext(ctx, projectID)
 	if err != nil {
-		return "", err
+		return BranchCommit{}, err
 	}
 	owner, repoName, ok := splitRepo(source.Repo)
 	if !ok {
-		return "", ErrNotFound
+		return BranchCommit{}, ErrNotFound
 	}
 	token, err := s.installationToken(ctx, app, source.InstallationID)
 	if err != nil {
-		return "", err
+		return BranchCommit{}, err
 	}
 	var payload struct {
-		SHA string `json:"sha"`
+		SHA    string `json:"sha"`
+		Commit struct {
+			Message string `json:"message"`
+		} `json:"commit"`
 	}
 	_, err = s.apiRequest(ctx, http.MethodGet,
 		"/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repoName)+"/commits/"+url.PathEscape(source.Branch),
@@ -78,18 +87,18 @@ func (s *Service) BranchHead(ctx context.Context, projectID string) (string, err
 		var apiErr *apiError
 		if errors.As(err, &apiErr) {
 			if apiErr.Status == 404 {
-				return "", ErrNotFound
+				return BranchCommit{}, ErrNotFound
 			}
 			if apiErr.Status == 403 || apiErr.Status == 429 {
-				return "", ErrRateLimited
+				return BranchCommit{}, ErrRateLimited
 			}
 		}
-		return "", err
+		return BranchCommit{}, err
 	}
 	if payload.SHA == "" {
-		return "", fmt.Errorf("github returned an empty branch head")
+		return BranchCommit{}, fmt.Errorf("github returned an empty branch head")
 	}
-	return payload.SHA, nil
+	return BranchCommit{SHA: payload.SHA, Message: payload.Commit.Message}, nil
 }
 
 // DeploymentSourceFor returns a fresh clone token for a deployment. The SHA
@@ -120,7 +129,7 @@ func (s *Service) DeploymentSourceFor(ctx context.Context, projectID, sha string
 // CommitStatus publishes a deployment status to the commit. It is best effort:
 // a repository that was unlinked while a deployment was running must not make
 // the deployment fail.
-func (s *Service) CommitStatus(ctx context.Context, projectID, sha, state, description string) error {
+func (s *Service) CommitStatus(ctx context.Context, projectID, deploymentID, sha, state, description string) error {
 	if sha == "" {
 		return nil
 	}
@@ -136,11 +145,15 @@ func (s *Service) CommitStatus(ctx context.Context, projectID, sha, state, descr
 	if err != nil {
 		return err
 	}
-	body, err := json.Marshal(map[string]string{
+	payload := map[string]string{
 		"state":       state,
 		"description": truncate(description, 140),
 		"context":     "tinycloud/deploy",
-	})
+	}
+	if target := commitStatusTarget(app.PublicURL, projectID, deploymentID); target != "" {
+		payload["target_url"] = target
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
@@ -155,6 +168,13 @@ func (s *Service) CommitStatus(ctx context.Context, projectID, sha, state, descr
 		return err
 	}
 	return nil
+}
+
+func commitStatusTarget(publicURL, projectID, deploymentID string) string {
+	if publicURL == "" || deploymentID == "" {
+		return ""
+	}
+	return trimSlash(publicURL) + "/projects/" + url.PathEscape(projectID) + "/deployments/" + url.PathEscape(deploymentID)
 }
 
 func (s *Service) CurrentDeploymentSHA(ctx context.Context, projectID string) (string, time.Time, error) {

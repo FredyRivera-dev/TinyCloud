@@ -93,6 +93,11 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	st.AppConfigured = true
 	st.App = &app
 
+	var permissions map[string]string
+	if err := json.Unmarshal(app.Permissions, &permissions); err != nil || permissions["statuses"] != "write" {
+		st.Warnings = append(st.Warnings, "The GitHub App cannot publish commit statuses. Set the Commit statuses repository permission to Read and write.")
+	}
+
 	installs, err := s.store.ListInstallations(ctx)
 	if err != nil {
 		return Status{}, err
@@ -242,7 +247,7 @@ func (s *Service) CompleteManifest(ctx context.Context, code, state string) (App
 	}
 	permissions := conv.Permissions
 	if len(permissions) == 0 {
-		permissions = map[string]string{"checks": "write", "contents": "read", "metadata": "read"}
+		permissions = map[string]string{"statuses": "write", "contents": "read", "metadata": "read"}
 	}
 	events := conv.Events
 	if len(events) == 0 {
@@ -713,7 +718,7 @@ func buildManifest(name, publicURL string, public bool) appManifest {
 		RedirectURL:           base + "/api/github/manifest/callback",
 		CallbackURLs:          []string{base + "/api/github/callback"},
 		Public:                public,
-		DefaultPermissions:    map[string]string{"checks": "write", "contents": "read", "metadata": "read"},
+		DefaultPermissions:    map[string]string{"statuses": "write", "contents": "read", "metadata": "read"},
 		DefaultEvents:         defaultEvents(),
 		RequestOAuthOnInstall: true,
 	}
@@ -769,6 +774,13 @@ func (s *Service) HandleWebhook(ctx context.Context, event, deliveryID, signatur
 	}
 	if !inserted {
 		return nil
+	}
+	// GitHub's initial ping can arrive before the manifest callback has stored
+	// the app, so waiting only for "ping" leaves the UI stuck on "waiting for
+	// the first delivery" even when later events arrive. Any valid signed
+	// delivery proves the endpoint works.
+	if err := s.store.MarkWebhookVerified(ctx); err != nil {
+		s.logger.Warn("mark github webhook verified failed", "error", err)
 	}
 	if err := s.processWebhook(ctx, event, payload); err != nil {
 		_ = s.store.DeleteDelivery(ctx, deliveryID)

@@ -4,6 +4,7 @@ import { useState } from "react";
 import {
   EChartsAreaChart,
   type ChartConfig,
+  type StackType,
 } from "@/components/evilcharts/charts/echarts-area-chart";
 import { cn } from "@/lib/utils";
 
@@ -28,6 +29,7 @@ type Props = {
   yTickFormatter?: (value: number, index: number) => string;
   isLoading?: boolean;
   className?: string;
+  stackType?: StackType;
 };
 
 const FONT_STACK = "Geist, ui-sans-serif, system-ui, sans-serif";
@@ -42,6 +44,7 @@ export function StatsAreaChart({
   yTickFormatter,
   isLoading,
   className,
+  stackType,
 }: Props) {
   const [selected, setSelected] = useState<string | null>(null);
 
@@ -86,6 +89,7 @@ export function StatsAreaChart({
         xDataKey={xKey}
         className="mt-4 min-h-0 w-full flex-1"
         curveType="linear"
+        stackType={stackType}
         enableHoverHighlight
         selectedDataKey={selected}
         onSelectionChange={setSelected}

@@ -37,7 +37,7 @@ ENTRYPOINT ["/usr/local/bin/tinycloud-api"]
 # The deployer is the only container with access to the Docker socket. It is
 # intentionally a separate image so the API can never start or inspect
 # project containers.
-FROM alpine:3 AS deployer
+FROM alpine:3.24.4 AS deployer
 RUN apk add --no-cache ca-certificates tzdata git docker-cli docker-cli-compose \
     && mkdir -p /var/lib/tinycloud/deployer
 

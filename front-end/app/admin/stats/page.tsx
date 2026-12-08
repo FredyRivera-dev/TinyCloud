@@ -13,6 +13,7 @@ import { AppSidebar } from "@/components/layout/AppSidebar";
 import { AppHeader } from "@/components/layout/AppHeader";
 import { StatsAreaChart, type StatsChartSeries } from "@/components/stats/StatsAreaChart";
 import { MemoryRadial } from "@/components/stats/MemoryRadial";
+import { buildDailyInfraSeries, buildDailyProjectSeries } from "@/lib/stats";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,6 +27,8 @@ import { Clock, RefreshDouble, Refresh } from "iconoir-react";
 
 const PURPLE = "#8b5cf6";
 const PURPLE_LIGHT = "#c4b5fd";
+const MIB = 1024 * 1024;
+const GIB = 1024 * 1024 * 1024;
 
 function formatDay(day: string): string {
   const d = new Date(day.includes("T") ? day : `${day}T12:00:00`);
@@ -232,6 +235,52 @@ export default function StatsPage() {
     };
   }, [overview]);
 
+  const infraCpu = useMemo(
+    () => buildDailyInfraSeries(history?.infra ?? [], "cpu"),
+    [history],
+  );
+  const infraMem = useMemo(
+    () => buildDailyInfraSeries(history?.infra ?? [], "mem"),
+    [history],
+  );
+  const projectCpu = useMemo(
+    () => buildDailyProjectSeries(history?.projects ?? [], "cpu"),
+    [history],
+  );
+  const projectMem = useMemo(
+    () => buildDailyProjectSeries(history?.projects ?? [], "mem"),
+    [history],
+  );
+  const projectVolume = useMemo(
+    () => buildDailyProjectSeries(history?.projects ?? [], "volume"),
+    [history],
+  );
+
+  const projectTotals = useMemo(() => {
+    const rows = overview?.projects ?? [];
+    let cpu = 0;
+    let mem = 0;
+    let volume = 0;
+    let containers = 0;
+    let running = 0;
+    let withVolume = 0;
+    for (const row of rows) {
+      cpu += row.cpu_pct;
+      mem += row.mem_used_bytes;
+      volume += row.volume_bytes;
+      containers += row.containers;
+      running += row.running;
+      if (row.volume_bytes > 0) withVolume += 1;
+    }
+    return { cpu, mem, volume, containers, running, withVolume, projects: rows.length };
+  }, [overview]);
+
+  const infraServices = useMemo(() => {
+    return [...(overview?.infra ?? [])].sort((a, b) =>
+      (a.service || a.container_name).localeCompare(b.service || b.container_name),
+    );
+  }, [overview]);
+
   if (token === null && overview === undefined) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background">
@@ -254,7 +303,7 @@ export default function StatsPage() {
     <div className="flex min-h-screen bg-background text-foreground">
       <AppSidebar active="stats" />
       <div className="flex min-h-screen min-w-0 flex-1 flex-col">
-        <AppHeader title="Stats" description="Host resource usage" />
+        <AppHeader title="Stats" description="Host, infrastructure and project resource usage." />
         <main className="flex-1 bg-background">
           <div className="mx-auto w-full max-w-6xl space-y-10 px-4 py-6 lg:px-6">
             {fetchError && (
@@ -295,16 +344,29 @@ export default function StatsPage() {
                         )}
                       </p>
                     </div>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={handleRefresh}
-                      disabled={refreshing}
-                      className="shrink-0 gap-1.5"
-                    >
-                      <Refresh className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-                      Refresh
-                    </Button>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <Select value={days} onValueChange={(v) => setDays(v ?? "7")}>
+                        <SelectTrigger className="w-[130px]">
+                          <SelectValue placeholder="Range" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="7">Last 7 days</SelectItem>
+                          <SelectItem value="14">Last 14 days</SelectItem>
+                          <SelectItem value="30">Last 30 days</SelectItem>
+                          <SelectItem value="90">Last 90 days</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={handleRefresh}
+                        disabled={refreshing}
+                        className="shrink-0 gap-1.5"
+                      >
+                        <Refresh className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+                        Refresh
+                      </Button>
+                    </div>
                   </div>
 
                   {overview === undefined ? (
@@ -367,24 +429,231 @@ export default function StatsPage() {
                 </section>
 
                 <section className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="space-y-1">
-                      <h3 className="text-base font-semibold tracking-tight">History</h3>
+                  <div className="space-y-1">
+                    <h3 className="text-base font-semibold tracking-tight">Infrastructure</h3>
+                    <p className="text-xs text-muted-foreground">
+                      TinyCloud services sampled every 30 seconds.
+                      {overview && !overview.deployer_online && " The deployer is offline; values may be stale."}
+                    </p>
+                  </div>
+
+                  {!overview ? (
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                      {[0, 1, 2, 3].map((i) => (
+                        <Skeleton key={i} className="h-24 w-full" />
+                      ))}
+                    </div>
+                  ) : infraServices.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-card px-6 py-10 text-center">
+                      <Clock className="h-5 w-5" />
+                      <p className="mt-2 text-sm font-medium">No infrastructure samples yet</p>
                       <p className="text-xs text-muted-foreground">
-                        Daily averages and peaks. Samples are taken every 60 seconds and kept for 90 days.
+                        The deployer records them on its next sampling cycle.
                       </p>
                     </div>
-                    <Select value={days} onValueChange={(v) => setDays(v ?? "7")}>
-                      <SelectTrigger className="w-[130px]">
-                        <SelectValue placeholder="Range" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="7">Last 7 days</SelectItem>
-                        <SelectItem value="14">Last 14 days</SelectItem>
-                        <SelectItem value="30">Last 30 days</SelectItem>
-                        <SelectItem value="90">Last 90 days</SelectItem>
-                      </SelectContent>
-                    </Select>
+                  ) : (
+                    <>
+                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                        {infraServices.map((container) => (
+                          <div
+                            key={container.container_id}
+                            className="rounded-xl border border-border bg-card p-4"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate text-sm font-medium">
+                                {container.service || container.container_name}
+                              </span>
+                              <span className="shrink-0 text-[11px] text-muted-foreground">
+                                {container.health
+                                  ? `${container.status} · ${container.health}`
+                                  : container.status}
+                              </span>
+                            </div>
+                            <div className="mt-3 flex items-baseline justify-between gap-2">
+                              <span className="text-xl font-semibold tracking-tight">
+                                {container.cpu_pct.toFixed(1)}%
+                              </span>
+                              <span className="text-xs text-muted-foreground">
+                                {fmtMb(container.mem_used_bytes / MIB)} RAM
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="rounded-xl border border-border bg-card px-4 py-3 text-xs text-muted-foreground">
+                        Storage:{" "}
+                        <span className="font-medium text-foreground">
+                          {fmtGb((overview.infra_volumes.bytes ?? 0) / GIB)}
+                        </span>{" "}
+                        across {overview.infra_volumes.volumes} volume
+                        {overview.infra_volumes.volumes === 1 ? "" : "s"}.
+                      </div>
+
+                      {!history ? (
+                        <div className="space-y-4">
+                          <Skeleton className="h-64 w-full sm:h-72" />
+                          <Skeleton className="h-64 w-full sm:h-72" />
+                        </div>
+                      ) : infraCpu.data.length === 0 ? (
+                        <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-card px-6 py-12 text-center">
+                          <Clock className="h-5 w-5" />
+                          <p className="mt-2 text-sm font-medium">No infrastructure history in this range</p>
+                          <p className="text-xs text-muted-foreground">
+                            The deployer will add a point after its next sample.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="space-y-8">
+                          <div>
+                            <h4 className="mb-2 text-xs font-medium text-muted-foreground">
+                              CPU by service (%)
+                            </h4>
+                            <StatsAreaChart
+                              series={infraCpu.series}
+                              data={infraCpu.data}
+                              xKey="day"
+                              unit="%"
+                              className="h-64 sm:h-72"
+                              xTickFormatter={(v) => formatDay(v)}
+                              yTickFormatter={(v) => `${v}`}
+                            />
+                          </div>
+                          <div>
+                            <h4 className="mb-2 text-xs font-medium text-muted-foreground">
+                              Memory by service (MB)
+                            </h4>
+                            <StatsAreaChart
+                              series={infraMem.series}
+                              data={infraMem.data}
+                              xKey="day"
+                              unit="MB"
+                              className="h-64 sm:h-72"
+                              xTickFormatter={(v) => formatDay(v)}
+                              yTickFormatter={(v) => `${v}`}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </section>
+
+                <section className="space-y-4">
+                  <div className="space-y-1">
+                    <h3 className="text-base font-semibold tracking-tight">Project usage</h3>
+                    <p className="text-xs text-muted-foreground">
+                      Daily averages across project containers and named volumes. The top projects keep
+                      their own series and the rest are grouped as Other.
+                    </p>
+                  </div>
+
+                  {!overview ? (
+                    <Skeleton className="h-24 w-full" />
+                  ) : (
+                    <div className="rounded-xl border border-border bg-card p-5">
+                      <div className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-4">
+                        <Kpi
+                          label="CPU"
+                          value={`${projectTotals.cpu.toFixed(1)}%`}
+                          sub={`${projectTotals.projects} project${projectTotals.projects === 1 ? "" : "s"}`}
+                        />
+                        <Kpi
+                          label="RAM"
+                          value={fmtMb(projectTotals.mem / MIB)}
+                          sub={`${projectTotals.containers} container${projectTotals.containers === 1 ? "" : "s"}`}
+                        />
+                        <Kpi
+                          label="Storage"
+                          value={fmtGb(projectTotals.volume / GIB)}
+                          sub={`${projectTotals.withVolume} with named volumes`}
+                        />
+                        <Kpi
+                          label="Running"
+                          value={`${projectTotals.running}`}
+                          sub={`of ${projectTotals.containers} containers`}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {!history ? (
+                    <div className="space-y-4">
+                      <Skeleton className="h-64 w-full sm:h-72" />
+                      <Skeleton className="h-64 w-full sm:h-72" />
+                      <Skeleton className="h-64 w-full sm:h-72" />
+                    </div>
+                  ) : projectCpu.data.length === 0 && projectVolume.data.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-card px-6 py-12 text-center">
+                      <Clock className="h-5 w-5" />
+                      <p className="mt-2 text-sm font-medium">No project samples in this range</p>
+                      <p className="text-xs text-muted-foreground">
+                        Metrics appear once the deployer has seen the project containers or volumes.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-8">
+                      {projectCpu.data.length > 0 && (
+                        <div>
+                          <h4 className="mb-2 text-xs font-medium text-muted-foreground">
+                            CPU by project (%)
+                          </h4>
+                          <StatsAreaChart
+                            series={projectCpu.series}
+                            data={projectCpu.data}
+                            xKey="day"
+                            unit="%"
+                            stackType="stacked"
+                            className="h-64 sm:h-72"
+                            xTickFormatter={(v) => formatDay(v)}
+                            yTickFormatter={(v) => `${v}`}
+                          />
+                        </div>
+                      )}
+                      {projectMem.data.length > 0 && (
+                        <div>
+                          <h4 className="mb-2 text-xs font-medium text-muted-foreground">
+                            Memory by project (MB)
+                          </h4>
+                          <StatsAreaChart
+                            series={projectMem.series}
+                            data={projectMem.data}
+                            xKey="day"
+                            unit="MB"
+                            stackType="stacked"
+                            className="h-64 sm:h-72"
+                            xTickFormatter={(v) => formatDay(v)}
+                            yTickFormatter={(v) => `${v}`}
+                          />
+                        </div>
+                      )}
+                      {projectVolume.data.length > 0 && (
+                        <div>
+                          <h4 className="mb-2 text-xs font-medium text-muted-foreground">
+                            Storage by project (GB)
+                          </h4>
+                          <StatsAreaChart
+                            series={projectVolume.series}
+                            data={projectVolume.data}
+                            xKey="day"
+                            unit="GB"
+                            stackType="stacked"
+                            className="h-64 sm:h-72"
+                            xTickFormatter={(v) => formatDay(v)}
+                            yTickFormatter={(v) => `${v}`}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </section>
+
+                <section className="space-y-4">
+                  <div className="space-y-1">
+                    <h3 className="text-base font-semibold tracking-tight">Host history</h3>
+                    <p className="text-xs text-muted-foreground">
+                      Daily averages and peaks. Samples are taken every 60 seconds and kept for 90 days.
+                    </p>
                   </div>
 
                   {!history ? (

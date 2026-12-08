@@ -97,6 +97,26 @@ func TestCommitSubject(t *testing.T) {
 	}
 }
 
+func TestEnqueueStoresCommitSubject(t *testing.T) {
+	f := newFixture(t)
+	p := f.project(slug("commit-message"))
+
+	queued, err := f.store.Enqueue(f.ctx, deployments.EnqueueParams{
+		ProjectID:     p.ID,
+		CommitSHA:     "a41f9c2a41f9c2a41f9c2a41f9c2a41f9c2a41f9c2a41f9",
+		CommitMessage: "  Add checkout flow\n\nLonger body that must not be stored",
+		Trigger:       "manual",
+		RepoFullName:  "acme/demo",
+		Branch:        "main",
+	})
+	if err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	if queued.CommitMessage != "Add checkout flow" {
+		t.Fatalf("commit message = %q, want the first line", queued.CommitMessage)
+	}
+}
+
 func TestPausedProjectRejectsDeployments(t *testing.T) {
 	f := newFixture(t)
 	p := f.project(slug("pause"))

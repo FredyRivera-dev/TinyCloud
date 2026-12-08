@@ -2,9 +2,7 @@ import type { HomeOverview } from "@/lib/api";
 import { StatusDot } from "@/components/status/status";
 
 export function KpiStrip({ data }: { data: HomeOverview }) {
-  const { counts, host } = data;
-  const memUsed = host ? host.mem_used_mb / 1024 : 0;
-  const memTotal = host ? host.mem_total_mb / 1024 : 0;
+  const { counts } = data;
 
   return (
     <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-border pb-5 text-xs text-muted-foreground">
@@ -27,13 +25,6 @@ export function KpiStrip({ data }: { data: HomeOverview }) {
         </span>
       )}
       {counts.paused > 0 && <span>{counts.paused} paused</span>}
-      {host && (
-        <span className="ml-auto font-mono text-[11px]">
-          {host.cpu_usage_pct.toFixed(0)}% CPU
-          <span className="px-1.5 text-muted-foreground/50">·</span>
-          {memUsed.toFixed(1)} / {memTotal.toFixed(1)} GB
-        </span>
-      )}
     </div>
   );
 }

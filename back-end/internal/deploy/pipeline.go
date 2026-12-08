@@ -27,6 +27,7 @@ type PipelineConfig struct {
 	HeartbeatEvery   time.Duration
 	PollInterval     time.Duration
 	StatsInterval    time.Duration
+	VolumeInterval   time.Duration
 	RetentionDays    int
 	Probe            bool
 }
@@ -56,6 +57,9 @@ func NewPipeline(cfg PipelineConfig, store *deployments.Store, logger *slog.Logg
 	if cfg.StatsInterval <= 0 {
 		cfg.StatsInterval = 30 * time.Second
 	}
+	if cfg.VolumeInterval <= 0 {
+		cfg.VolumeInterval = 5 * time.Minute
+	}
 	if cfg.RetentionDays <= 0 {
 		cfg.RetentionDays = 90
 	}
@@ -81,6 +85,7 @@ func NewPipeline(cfg PipelineConfig, store *deployments.Store, logger *slog.Logg
 func (p *Pipeline) Run(ctx context.Context) {
 	go p.deployerHeartbeat(ctx)
 	go p.statsLoop(ctx)
+	go p.volumeLoop(ctx)
 	go p.connectorLoop(ctx)
 	go p.commandLoop(ctx)
 
@@ -664,6 +669,10 @@ func (p *Pipeline) deployerHeartbeat(ctx context.Context) {
 }
 
 func (p *Pipeline) statsLoop(ctx context.Context) {
+	// Take one sample immediately so a fresh deployer does not leave the
+	// dashboard empty until the first tick.
+	p.sampleContainers(ctx)
+	p.pruneSamples(ctx)
 	ticker := time.NewTicker(p.cfg.StatsInterval)
 	defer ticker.Stop()
 	pruneTicker := time.NewTicker(6 * time.Hour)
@@ -675,7 +684,33 @@ func (p *Pipeline) statsLoop(ctx context.Context) {
 		case <-ticker.C:
 			p.sampleContainers(ctx)
 		case <-pruneTicker.C:
-			_, _ = p.store.PruneContainerSamples(ctx, p.cfg.RetentionDays)
+			p.pruneSamples(ctx)
+		}
+	}
+}
+
+func (p *Pipeline) pruneSamples(ctx context.Context) {
+	if _, err := p.store.PruneContainerSamples(ctx, p.cfg.RetentionDays); err != nil {
+		p.logger.Warn("prune container samples failed", "error", err)
+	}
+	if _, err := p.store.PruneVolumeSamples(ctx, p.cfg.RetentionDays); err != nil {
+		p.logger.Warn("prune volume samples failed", "error", err)
+	}
+}
+
+func (p *Pipeline) volumeLoop(ctx context.Context) {
+	// Measuring volumes walks every named volume on the host, so it runs on a
+	// slower schedule than container sampling. Take one sample at startup so
+	// the project storage charts populate without waiting for the first tick.
+	p.sampleVolumes(ctx)
+	ticker := time.NewTicker(p.cfg.VolumeInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			p.sampleVolumes(ctx)
 		}
 	}
 }
@@ -686,17 +721,21 @@ func (p *Pipeline) sampleContainers(ctx context.Context) {
 		p.logger.Warn("container stats sampling failed", "error", err)
 		return
 	}
+	// A managed container can outlive its project (a failed teardown or a
+	// manual delete). Its label then points at a project that no longer
+	// exists, and inserting that sample would make the whole batch fail. Load
+	// the active projects once and drop stale containers before writing.
+	projects, err := p.store.ProjectIDsBySlug(ctx)
+	if err != nil {
+		p.logger.Warn("load projects for container samples failed", "error", err)
+		return
+	}
 	samples := make([]deployments.ContainerSample, 0, len(containers))
 	now := time.Now().UTC()
 	for _, container := range containers {
-		if container.ProjectID == "" {
-			continue
-		}
-		projectID := container.ProjectID
 		sample := deployments.ContainerSample{
 			SampledAt:     now,
 			ContainerID:   container.ID,
-			ProjectID:     &projectID,
 			Service:       container.Service,
 			ContainerName: container.Name,
 			CPUPercent:    container.CPUPercent,
@@ -709,6 +748,19 @@ func (p *Pipeline) sampleContainers(ctx context.Context) {
 			Health:        container.Health,
 			RestartCount:  container.RestartCount,
 		}
+		switch {
+		case container.ProjectID != "" && !container.Infra:
+			projectID, ok := projects[container.ProjectSlug]
+			if !ok || projectID != container.ProjectID {
+				continue
+			}
+			sample.Scope = "project"
+			sample.ProjectID = &projectID
+		case container.Infra:
+			sample.Scope = "infra"
+		default:
+			continue
+		}
 		if container.DeploymentID != "" {
 			deploymentID := container.DeploymentID
 			sample.DeploymentID = &deploymentID
@@ -717,6 +769,57 @@ func (p *Pipeline) sampleContainers(ctx context.Context) {
 	}
 	if err := p.store.InsertContainerSamples(ctx, samples); err != nil {
 		p.logger.Warn("store container samples failed", "error", err)
+	}
+}
+
+func (p *Pipeline) sampleVolumes(ctx context.Context) {
+	volumes, err := p.docker.VolumeUsage(ctx)
+	if err != nil {
+		p.logger.Warn("volume stats sampling failed", "error", err)
+		return
+	}
+	projects, err := p.store.ProjectIDsBySlug(ctx)
+	if err != nil {
+		p.logger.Warn("load project slugs for volume labels failed", "error", err)
+		projects = map[string]string{}
+	}
+	infraProject := p.docker.ownComposeProject(ctx)
+	now := time.Now().UTC()
+	samples := make([]deployments.VolumeSample, 0, len(volumes))
+	for _, volume := range volumes {
+		if slug := volume.Labels["tinycloud.project"]; slug != "" {
+			projectID, ok := projects[slug]
+			if !ok {
+				continue
+			}
+			id := projectID
+			samples = append(samples, deployments.VolumeSample{
+				SampledAt:  now,
+				Scope:      "project",
+				ProjectID:  &id,
+				Owner:      slug,
+				VolumeName: volume.Name,
+				Bytes:      volume.Bytes,
+			})
+			continue
+		}
+		if volume.Labels["tinycloud.infra"] == "true" ||
+			(infraProject != "" && volume.Labels["com.docker.compose.project"] == infraProject) {
+			owner := infraProject
+			if owner == "" {
+				owner = "tinycloud"
+			}
+			samples = append(samples, deployments.VolumeSample{
+				SampledAt:  now,
+				Scope:      "infra",
+				Owner:      owner,
+				VolumeName: volume.Name,
+				Bytes:      volume.Bytes,
+			})
+		}
+	}
+	if err := p.store.InsertVolumeSamples(ctx, samples); err != nil {
+		p.logger.Warn("store volume samples failed", "error", err)
 	}
 }
 

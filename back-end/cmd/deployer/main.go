@@ -55,6 +55,7 @@ func main() {
 		HeartbeatEvery:   cfg.heartbeatEvery,
 		PollInterval:     cfg.pollInterval,
 		StatsInterval:    cfg.statsInterval,
+		VolumeInterval:   cfg.volumeInterval,
 		RetentionDays:    cfg.retentionDays,
 		Probe:            cfg.probe,
 	}, store, logger)
@@ -81,6 +82,7 @@ type deployerConfig struct {
 	heartbeatEvery   time.Duration
 	pollInterval     time.Duration
 	statsInterval    time.Duration
+	volumeInterval   time.Duration
 	retentionDays    int
 	probe            bool
 }
@@ -124,6 +126,9 @@ func loadConfig() (deployerConfig, error) {
 		return cfg, err
 	}
 	if cfg.statsInterval, err = durationEnv("DEPLOYER_STATS_INTERVAL", 30*time.Second, 5*time.Second); err != nil {
+		return cfg, err
+	}
+	if cfg.volumeInterval, err = durationEnv("DEPLOYER_VOLUME_INTERVAL", 5*time.Minute, time.Minute); err != nil {
 		return cfg, err
 	}
 	retention, err := strconv.Atoi(env("DEPLOYER_RETENTION_DAYS", "90"))

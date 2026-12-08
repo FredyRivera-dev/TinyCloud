@@ -5,6 +5,8 @@ services:
     image: postgres:17-alpine
     container_name: tinycloud-dev-full-db
     restart: unless-stopped
+    labels:
+      tinycloud.infra: "true"
     environment:
       POSTGRES_USER: tinycloud
       POSTGRES_PASSWORD: tinycloud
@@ -24,6 +26,8 @@ services:
       target: api
     container_name: tinycloud-dev-api
     restart: unless-stopped
+    labels:
+      tinycloud.infra: "true"
     environment:
       PORT: "5950"
       DATABASE_URL: postgres://tinycloud:tinycloud@db:5432/tinycloud?sslmode=disable
@@ -74,6 +78,8 @@ services:
       target: deployer
     container_name: tinycloud-dev-deployer
     restart: unless-stopped
+    labels:
+      tinycloud.infra: "true"
     environment:
       DATABASE_URL: postgres://tinycloud:tinycloud@db:5432/tinycloud?sslmode=disable
       API_INTERNAL_URL: http://api:5950
@@ -89,6 +95,7 @@ services:
       DEPLOYER_HEARTBEAT: ${DEPLOYER_HEARTBEAT:-20s}
       DEPLOYER_POLL_INTERVAL: ${DEPLOYER_POLL_INTERVAL:-5s}
       DEPLOYER_STATS_INTERVAL: ${DEPLOYER_STATS_INTERVAL:-30s}
+      DEPLOYER_VOLUME_INTERVAL: ${DEPLOYER_VOLUME_INTERVAL:-5m}
       DEPLOYER_RETENTION_DAYS: ${DEPLOYER_RETENTION_DAYS:-90}
       COMPOSE_DISABLE_ENV_FILE: "1"
     stop_grace_period: 30s
@@ -111,6 +118,8 @@ services:
         API_PROXY_TARGET: http://api:5950
     container_name: tinycloud-dev-web
     restart: unless-stopped
+    labels:
+      tinycloud.infra: "true"
     environment:
       API_PROXY_TARGET: http://api:5950
     ports:
@@ -123,7 +132,11 @@ services:
 
 volumes:
   tinycloud-dev-full-db-data:
+    labels:
+      tinycloud.infra: "true"
   tinycloud-dev-deployer-work:
+    labels:
+      tinycloud.infra: "true"
 
 networks:
   default:

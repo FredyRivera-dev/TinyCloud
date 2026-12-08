@@ -99,12 +99,6 @@ func (s *Server) handleHomeOverview(w http.ResponseWriter, r *http.Request) {
 		"projects":           cards,
 		"recent_deployments": recent,
 		"deployer_online":    online,
-		"host":               nil,
-	}
-	if current.Role == "admin" {
-		if sample, err := s.stats.Latest(ctx); err == nil {
-			response["host"] = sample
-		}
 	}
 	writeJSON(w, http.StatusOK, response)
 }

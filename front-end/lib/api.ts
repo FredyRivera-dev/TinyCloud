@@ -67,9 +67,29 @@ export type StatsCounts = {
   members: number;
 };
 
+export type InfraVolumeUsage = {
+  bytes: number;
+  volumes: number;
+};
+
+export type ProjectUsageSnapshot = {
+  project_id: string;
+  project_name: string;
+  project_slug: string;
+  cpu_pct: number;
+  mem_used_bytes: number;
+  volume_bytes: number;
+  containers: number;
+  running: number;
+};
+
 export type StatsOverview = {
   host: HostSample;
   counts: StatsCounts;
+  infra: ProjectInstance[];
+  infra_volumes: InfraVolumeUsage;
+  projects: ProjectUsageSnapshot[];
+  deployer_online: boolean;
 };
 
 export type DailyHostSample = {
@@ -83,10 +103,36 @@ export type DailyHostSample = {
   samples: number;
 };
 
+export type DailyInfraSample = {
+  day: string;
+  service: string;
+  avg_cpu_pct: number;
+  max_cpu_pct: number;
+  avg_mem_used_mb: number;
+  max_mem_used_mb: number;
+  samples: number;
+};
+
+export type DailyProjectSample = {
+  day: string;
+  project_id: string;
+  project_name: string;
+  project_slug: string;
+  avg_cpu_pct: number;
+  max_cpu_pct: number;
+  avg_mem_used_mb: number;
+  max_mem_used_mb: number;
+  avg_volume_bytes: number;
+  max_volume_bytes: number;
+  samples: number;
+};
+
 export type StatsHistory = {
   days: number;
   tz: string;
   host: DailyHostSample[];
+  infra: DailyInfraSample[];
+  projects: DailyProjectSample[];
 };
 
 type ApiError = {
@@ -1095,7 +1141,6 @@ export type HomeOverview = {
   projects: ProjectCardData[];
   recent_deployments: DeploymentBrief[];
   deployer_online: boolean;
-  host: HostSample | null;
 };
 
 export type RuntimeAction = "pause" | "resume" | "restart" | "teardown";
@@ -1160,11 +1205,18 @@ export type ProjectOverview = {
   deployer_online: boolean;
 };
 
+export type ProjectVolumeSample = {
+  sampled_at: string;
+  bytes: number;
+  volumes: number;
+};
+
 export type ProjectStats = {
   project_id: string;
   hours: number;
   deployer_online: boolean;
   history: ProjectInstance[];
+  volumes: ProjectVolumeSample[];
 };
 
 export type DeploymentEvent = {

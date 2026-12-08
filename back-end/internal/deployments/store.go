@@ -142,6 +142,7 @@ func (s *Store) projectSource(ctx context.Context, q interface {
 func (s *Store) Enqueue(ctx context.Context, params EnqueueParams) (Deployment, error) {
 	params.ProjectID = strings.TrimSpace(params.ProjectID)
 	params.CommitSHA = strings.TrimSpace(params.CommitSHA)
+	params.CommitMessage = CommitSubject(params.CommitMessage)
 	if params.ProjectID == "" {
 		return Deployment{}, ErrProjectNotFound
 	}
@@ -285,7 +286,7 @@ func (s *Store) EnqueuePush(ctx context.Context, repoID int64, branch, sha, mess
 	d, err := s.Enqueue(ctx, EnqueueParams{
 		ProjectID:     projectID,
 		CommitSHA:     sha,
-		CommitMessage: CommitSubject(message),
+		CommitMessage: message,
 		Trigger:       "webhook",
 	})
 	return d, true, err
