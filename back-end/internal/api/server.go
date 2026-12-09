@@ -132,6 +132,8 @@ func (s *Server) routes() {
 	mux.Handle("GET /overview", s.requireAuth(http.HandlerFunc(s.handleHomeOverview)))
 	mux.Handle("GET /projects/{id}/overview", s.requireAuth(http.HandlerFunc(s.handleProjectOverview)))
 	mux.Handle("GET /projects/{id}/domains", s.requireAuth(http.HandlerFunc(s.handleProjectDomains)))
+	mux.Handle("GET /projects/{id}/analytics", s.requireAuth(http.HandlerFunc(s.handleProjectAnalytics)))
+	mux.Handle("GET /projects/{id}/requests", s.requireAuth(http.HandlerFunc(s.handleProjectRequests)))
 	mux.Handle("GET /deployments", s.requireAuth(http.HandlerFunc(s.handleListAllDeployments)))
 	mux.Handle("GET /deployments/{id}/instances", s.requireAuth(http.HandlerFunc(s.handleDeploymentInstances)))
 	mux.Handle("POST /projects/{id}/pause", s.requireAuth(http.HandlerFunc(s.handlePauseProject)))

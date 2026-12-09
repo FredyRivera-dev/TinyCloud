@@ -605,6 +605,114 @@ export async function getDomainUsage(days: number): Promise<DomainUsage> {
   );
 }
 
+// --- Project analytics ---
+
+export type ProjectAnalyticsTotals = {
+  requests: number;
+  bytes: number;
+  visits: number;
+  errors_4xx: number;
+  errors_5xx: number;
+};
+
+export type ProjectAnalyticsPoint = {
+  time: string;
+  requests: number;
+  bytes: number;
+  visits: number;
+};
+
+export type ProjectAnalyticsBreakdown = {
+  name: string;
+  requests: number;
+  bytes: number;
+  visits: number;
+};
+
+export type ProjectAnalyticsStatus = {
+  status: number;
+  requests: number;
+  bytes: number;
+  visits: number;
+};
+
+export type ProjectAnalytics = {
+  days: number;
+  generated_at: string;
+  totals: ProjectAnalyticsTotals;
+  series: ProjectAnalyticsPoint[];
+  hosts: ProjectAnalyticsBreakdown[];
+  top_paths: ProjectAnalyticsBreakdown[];
+  statuses: ProjectAnalyticsStatus[];
+  countries: ProjectAnalyticsBreakdown[];
+  devices: ProjectAnalyticsBreakdown[];
+  browsers: ProjectAnalyticsBreakdown[];
+  operating_systems: ProjectAnalyticsBreakdown[];
+  cache: ProjectAnalyticsBreakdown[];
+  warnings: string[] | null;
+};
+
+export type ProjectRequestEntry = {
+  time: string;
+  host: string;
+  method: string;
+  path: string;
+  query: string;
+  status: number;
+  ip: string;
+  country: string;
+  user_agent: string;
+  browser: string;
+  os: string;
+  device: string;
+  cache_status: string;
+  duration_ms: number;
+};
+
+export type ProjectRequests = {
+  days: number;
+  generated_at: string;
+  requests: ProjectRequestEntry[];
+  warnings: string[] | null;
+  sampled: boolean;
+};
+
+export type ProjectRequestQuery = {
+  days: number;
+  limit?: number;
+  host?: string;
+  method?: string;
+  status?: string;
+  path?: string;
+  before?: string;
+};
+
+export async function getProjectAnalytics(projectId: string, days: number): Promise<ProjectAnalytics> {
+  return apiFetch<ProjectAnalytics>(
+    `/projects/${projectId}/analytics?days=${days}`,
+    { headers: authHeaders() },
+    "Failed to fetch project analytics",
+  );
+}
+
+export async function getProjectRequests(
+  projectId: string,
+  params: ProjectRequestQuery,
+): Promise<ProjectRequests> {
+  const query = new URLSearchParams({ days: String(params.days) });
+  if (params.limit) query.set("limit", String(params.limit));
+  if (params.host) query.set("host", params.host);
+  if (params.method) query.set("method", params.method);
+  if (params.status) query.set("status", params.status);
+  if (params.path) query.set("path", params.path);
+  if (params.before) query.set("before", params.before);
+  return apiFetch<ProjectRequests>(
+    `/projects/${projectId}/requests?${query.toString()}`,
+    { headers: authHeaders() },
+    "Failed to fetch project requests",
+  );
+}
+
 // --- GitHub ---
 
 export type GitHubDomainOption = {

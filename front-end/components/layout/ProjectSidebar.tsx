@@ -3,7 +3,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ArrowLeft, Cube, Lock, Settings, ViewGrid } from "iconoir-react";
+import { ArrowLeft, Cube, GraphUp, Lock, Settings, ViewGrid } from "iconoir-react";
 import { cn } from "@/lib/utils";
 
 type Props = {
@@ -13,6 +13,7 @@ type Props = {
 
 const ITEMS = [
   { href: "", label: "Overview", icon: ViewGrid },
+  { href: "/analytics", label: "Analytics", icon: GraphUp },
   { href: "/deployments", label: "Deployments", icon: Cube },
   { href: "/environment-variables", label: "Environment variables", icon: Lock },
   { href: "/settings", label: "Settings", icon: Settings },

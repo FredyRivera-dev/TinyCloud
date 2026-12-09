@@ -49,6 +49,10 @@ export function MobileNav({ open, onNavigate }: { open: boolean; onNavigate: () 
                 <ViewGrid className="h-4 w-4" />
                 Overview
               </Link>
+              <Link href={`/projects/${projectId}/analytics`} className={linkClass(sub === "analytics")}>
+                <GraphUp className="h-4 w-4" />
+                Analytics
+              </Link>
               <Link href={`/projects/${projectId}/deployments`} className={linkClass(sub === "deployments")}>
                 <Cube className="h-4 w-4" />
                 Deployments

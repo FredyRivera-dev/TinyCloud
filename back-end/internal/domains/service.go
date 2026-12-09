@@ -47,6 +47,12 @@ type Service struct {
 
 	usageMu    sync.Mutex
 	usageCache map[int]usageCacheEntry
+
+	analyticsMu    sync.Mutex
+	analyticsCache map[string]analyticsCacheEntry
+
+	requestsMu    sync.Mutex
+	requestsCache map[string]requestsCacheEntry
 }
 
 type LinkParams struct {
@@ -118,6 +124,8 @@ func NewService(
 		platformNetwork: platformNetwork,
 		logger:          logger,
 		usageCache:      make(map[int]usageCacheEntry),
+		analyticsCache:  make(map[string]analyticsCacheEntry),
+		requestsCache:   make(map[string]requestsCacheEntry),
 	}
 }
 
@@ -642,6 +650,12 @@ func (s *Service) invalidateUsage() {
 	s.usageMu.Lock()
 	s.usageCache = make(map[int]usageCacheEntry)
 	s.usageMu.Unlock()
+	s.analyticsMu.Lock()
+	s.analyticsCache = make(map[string]analyticsCacheEntry)
+	s.analyticsMu.Unlock()
+	s.requestsMu.Lock()
+	s.requestsCache = make(map[string]requestsCacheEntry)
+	s.requestsMu.Unlock()
 }
 
 func (s *Service) decrypt(encrypted []byte) (string, error) {
