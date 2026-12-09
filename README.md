@@ -181,3 +181,9 @@ docker/     Development Compose files
 ## 📄 License
 
 Apache-2.0. See [LICENSE](LICENSE).
+
+## Star History
+
+<p align="center">
+  <a href="https://star-history.com/#FredyRivera-dev/TinyCloud&Date"><img alt="Star history chart" src="https://shieldcn.dev/chart/github/stars/FredyRivera-dev/TinyCloud.svg?theme=violet&amp;font=geist&amp" /></a>
+</p>
