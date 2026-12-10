@@ -178,12 +178,12 @@ docker/     Development Compose files
 - Serve the instance over HTTPS, keep `.env` out of Git, and add rate limiting at the proxy if the instance is public.
 - Passwords use bcrypt, sessions expire after 24 hours, and Cloudflare/GitHub credentials are encrypted with AES-256-GCM.
 
-## 📄 License
-
-Apache-2.0. See [LICENSE](LICENSE).
-
-## Star History
+## ⭐ Star History
 
 <p align="center">
   <a href="https://star-history.com/#FredyRivera-dev/TinyCloud&Date"><img alt="Star history chart" src="https://shieldcn.dev/chart/github/stars/FredyRivera-dev/TinyCloud.svg?theme=violet&amp;font=geist&amp" /></a>
 </p>
+
+## 📄 License
+
+Apache-2.0. See [LICENSE](LICENSE).
