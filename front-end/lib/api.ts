@@ -1336,6 +1336,25 @@ export type DeploymentEvent = {
   created_at: string;
 };
 
+export type DeploymentLog = {
+  id: number;
+  deployment_id: string;
+  stream: string;
+  message: string;
+  created_at: string;
+};
+
+export type ProjectLog = {
+  id: number;
+  project_id: string;
+  deployment_id?: string;
+  container_id: string;
+  container_name: string;
+  service: string;
+  message: string;
+  logged_at: string;
+};
+
 export async function getHomeOverview(): Promise<HomeOverview> {
   return apiFetch<HomeOverview>(
     "/overview",
@@ -1454,4 +1473,132 @@ export async function streamDeploymentEvents(
       boundary = buffer.indexOf("\n\n");
     }
   }
+}
+
+async function readLogStream<T>(
+  res: Response,
+  onLog: (entry: T) => void,
+  onOpen?: () => void,
+): Promise<"done" | "closed"> {
+  if (!res.body) return "closed";
+  onOpen?.();
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return "closed";
+    buffer += decoder.decode(value, { stream: true });
+    let boundary = buffer.indexOf("\n\n");
+    while (boundary !== -1) {
+      const frame = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      let eventName = "message";
+      const dataLines: string[] = [];
+      for (const line of frame.split("\n")) {
+        if (line.startsWith("event:")) eventName = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+      }
+      if (eventName === "done") return "done";
+      if (dataLines.length > 0) {
+        try {
+          onLog(JSON.parse(dataLines.join("\n")) as T);
+        } catch {}
+      }
+      boundary = buffer.indexOf("\n\n");
+    }
+  }
+}
+
+function logQuery(containerId: string, after: number, limit: number): string {
+  const query = new URLSearchParams({ after: String(after), limit: String(limit) });
+  if (containerId) query.set("container_id", containerId);
+  return query.toString();
+}
+
+export async function getDeploymentLogs(
+  deploymentId: string,
+  after = 0,
+  limit = 500,
+): Promise<DeploymentLog[]> {
+  const data = await apiFetch<{ logs: DeploymentLog[] }>(
+    `/deployments/${deploymentId}/build-logs?${logQuery("", after, limit)}`,
+    { headers: authHeaders(), cache: "no-store" },
+    "Failed to load build logs",
+  );
+  return data.logs;
+}
+
+export async function streamDeploymentLogs(
+  deploymentId: string,
+  after: number,
+  onLog: (entry: DeploymentLog) => void,
+  signal: AbortSignal,
+  onOpen?: () => void,
+): Promise<"done" | "closed"> {
+  const res = await fetch(`${API_URL}/deployments/${deploymentId}/build-logs?after=${after}`, {
+    headers: { ...authHeaders(), Accept: "text/event-stream" },
+    cache: "no-store",
+    signal,
+  });
+  if (res.status === 401) {
+    await handleUnauthorized(res);
+    throw new Error("Invalid or expired token");
+  }
+  if (!res.ok) throw await parseError(res, "Failed to load build logs");
+
+  const contentType = res.headers.get("content-type") ?? "";
+  if (!contentType.includes("text/event-stream")) {
+    const data = (await res.json()) as { logs?: DeploymentLog[] };
+    onOpen?.();
+    for (const entry of data.logs ?? []) onLog(entry);
+    return "closed";
+  }
+  return readLogStream(res, onLog, onOpen);
+}
+
+export async function getProjectLogs(
+  projectId: string,
+  containerId = "",
+  after = 0,
+  limit = 300,
+): Promise<ProjectLog[]> {
+  const data = await apiFetch<{ logs: ProjectLog[] }>(
+    `/projects/${projectId}/logs?${logQuery(containerId, after, limit)}`,
+    { headers: authHeaders(), cache: "no-store" },
+    "Failed to load project logs",
+  );
+  return data.logs;
+}
+
+export async function streamProjectLogs(
+  projectId: string,
+  containerId: string,
+  after: number,
+  onLog: (entry: ProjectLog) => void,
+  signal: AbortSignal,
+  onOpen?: () => void,
+): Promise<"done" | "closed"> {
+  const res = await fetch(
+    `${API_URL}/projects/${projectId}/logs/stream?${logQuery(containerId, after, 300)}`,
+    {
+      headers: { ...authHeaders(), Accept: "text/event-stream" },
+      cache: "no-store",
+      signal,
+    },
+  );
+  if (res.status === 401) {
+    await handleUnauthorized(res);
+    throw new Error("Invalid or expired token");
+  }
+  if (!res.ok) throw await parseError(res, "Failed to load project logs");
+
+  const contentType = res.headers.get("content-type") ?? "";
+  if (!contentType.includes("text/event-stream")) {
+    const data = (await res.json()) as { logs?: ProjectLog[] };
+    onOpen?.();
+    for (const entry of data.logs ?? []) onLog(entry);
+    return "closed";
+  }
+  return readLogStream(res, onLog, onOpen);
 }

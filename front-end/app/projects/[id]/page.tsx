@@ -6,6 +6,7 @@ import { ProjectActions } from "@/components/projects/ProjectActions";
 import { ProjectNotices } from "@/components/projects/ProjectNotices";
 import { ProjectResources } from "@/components/projects/ProjectResources";
 import { useLoadedProject } from "@/components/projects/ProjectProvider";
+import { Panel } from "@/components/stats/DashboardPanel";
 import { DeploymentStatusLabel, ProjectStatus } from "@/components/status/status";
 import { shortSha, timeAgo } from "@/lib/format";
 import { GitBranch, Globe, OpenNewWindow } from "iconoir-react";
@@ -55,10 +56,9 @@ export default function ProjectOverviewPage() {
 
       <ProjectNotices />
 
-      <section className="border-t border-border pt-6">
-        <h2 className="text-sm font-medium">Production</h2>
-        <div className="mt-4 grid gap-8 md:grid-cols-2">
-          <div className="space-y-5">
+      <Panel title="Production">
+        <div className="grid divide-y divide-border md:grid-cols-3 md:divide-x md:divide-y-0">
+          <div className="px-2.5 py-2.5">
             <Field label="Domains">
               {domains.length === 0 ? (
                 <p className="text-muted-foreground">No domains yet. Routes appear after the first deployment.</p>
@@ -73,7 +73,7 @@ export default function ProjectOverviewPage() {
                         className="inline-flex max-w-full items-center gap-1.5 hover:underline"
                       >
                         <Globe className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                        <span className="truncate">{domain.hostname}</span>
+                        <span className="min-w-0 truncate">{domain.hostname}</span>
                         <OpenNewWindow className="h-3 w-3 shrink-0 text-muted-foreground" />
                       </a>
                       {domain.service && (
@@ -86,7 +86,7 @@ export default function ProjectOverviewPage() {
             </Field>
           </div>
 
-          <div className="space-y-5">
+          <div className="px-2.5 py-2.5">
             <Field label="Repository">
               {source ? (
                 <div className="space-y-1.5">
@@ -97,7 +97,7 @@ export default function ProjectOverviewPage() {
                     className="inline-flex max-w-full items-center gap-1.5 hover:underline"
                   >
                     <IoLogoGithub className="h-4 w-4 shrink-0" />
-                    <span className="truncate">{source.repo}</span>
+                    <span className="min-w-0 truncate">{source.repo}</span>
                   </a>
                   <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
                     <GitBranch className="h-3.5 w-3.5" />
@@ -122,6 +122,9 @@ export default function ProjectOverviewPage() {
                 </p>
               )}
             </Field>
+          </div>
+
+          <div className="px-2.5 py-2.5">
             <Field label="Current deployment">
               {current ? (
                 <Link
@@ -153,7 +156,7 @@ export default function ProjectOverviewPage() {
             </Field>
           </div>
         </div>
-      </section>
+      </Panel>
 
       <section className="border-t border-border pt-6">
         <div className="flex items-center justify-between gap-3">

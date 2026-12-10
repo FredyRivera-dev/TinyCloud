@@ -29,6 +29,7 @@ type PipelineConfig struct {
 	StatsInterval    time.Duration
 	VolumeInterval   time.Duration
 	RetentionDays    int
+	LogRetentionDays int
 	Probe            bool
 }
 
@@ -40,8 +41,10 @@ type Pipeline struct {
 	logger *slog.Logger
 	probe  *http.Client
 
-	mu        sync.Mutex
-	currentID string
+	mu         sync.Mutex
+	currentID  string
+	logMu      sync.Mutex
+	logStreams map[string]*containerLogStream
 }
 
 func NewPipeline(cfg PipelineConfig, store *deployments.Store, logger *slog.Logger) *Pipeline {
@@ -63,6 +66,9 @@ func NewPipeline(cfg PipelineConfig, store *deployments.Store, logger *slog.Logg
 	if cfg.RetentionDays <= 0 {
 		cfg.RetentionDays = 90
 	}
+	if cfg.LogRetentionDays <= 0 {
+		cfg.LogRetentionDays = 14
+	}
 	if cfg.IngressNetwork == "" {
 		cfg.IngressNetwork = "tinycloud-ingress"
 	}
@@ -73,12 +79,13 @@ func NewPipeline(cfg PipelineConfig, store *deployments.Store, logger *slog.Logg
 		cfg.WorkDir = "/tmp"
 	}
 	return &Pipeline{
-		cfg:    cfg,
-		store:  store,
-		docker: &Docker{Runner: ExecRunner{Env: dockerEnv()}},
-		git:    &GitClient{Runner: ExecRunner{}, BaseDir: cfg.WorkDir},
-		logger: logger,
-		probe:  &http.Client{Timeout: 5 * time.Second},
+		cfg:        cfg,
+		store:      store,
+		docker:     &Docker{Runner: ExecRunner{Env: dockerEnv()}},
+		git:        &GitClient{Runner: ExecRunner{}, BaseDir: cfg.WorkDir},
+		logger:     logger,
+		probe:      &http.Client{Timeout: 5 * time.Second},
+		logStreams: make(map[string]*containerLogStream),
 	}
 }
 
@@ -88,6 +95,7 @@ func (p *Pipeline) Run(ctx context.Context) {
 	go p.volumeLoop(ctx)
 	go p.connectorLoop(ctx)
 	go p.commandLoop(ctx)
+	go p.logLoop(ctx)
 
 	for {
 		select {
@@ -298,10 +306,7 @@ func (p *Pipeline) process(ctx context.Context, deployment deployments.Deploymen
 
 	_ = p.store.SetPhase(ctx, deployment.ID, p.cfg.DeployerID, deployments.PhaseBuild)
 	if hasBuild(normalized.Model) {
-		buildCtx, cancel := context.WithTimeout(ctx, 20*time.Minute)
-		err = p.docker.ComposeBuild(buildCtx, workDir, composeFile, envFile, ProjectName(deployment.ProjectSlug))
-		cancel()
-		if err != nil {
+		if err := p.runBuild(ctx, deployment, workDir, composeFile, envFile); err != nil {
 			fail(deployments.PhaseBuild, err)
 			return
 		}
@@ -354,6 +359,25 @@ func (p *Pipeline) process(ctx context.Context, deployment deployments.Deploymen
 		return
 	}
 	_ = p.cfg.API.ReportGitHubStatus(context.Background(), deployment.ID, "success", "TinyCloud deployment succeeded")
+}
+
+// runBuild streams the compose build into deployment_logs. The phase event
+// stays a compact audit entry; the raw output is what the Build logs tab shows.
+func (p *Pipeline) runBuild(ctx context.Context, deployment deployments.Deployment, workDir, composeFile, envFile string) error {
+	_ = p.store.AddDeploymentLog(ctx, deployment.ID, "build", "$ docker compose build")
+	buildCtx, cancel := context.WithTimeout(ctx, 20*time.Minute)
+	defer cancel()
+	started := time.Now()
+	err := p.docker.ComposeBuildStream(buildCtx, workDir, composeFile, envFile, ProjectName(deployment.ProjectSlug), func(line string) {
+		_ = p.store.AddDeploymentLog(ctx, deployment.ID, "build", line)
+	})
+	if err != nil {
+		_ = p.store.AddDeploymentLog(ctx, deployment.ID, "build", "Build failed: "+err.Error())
+		return err
+	}
+	_ = p.store.AddDeploymentLog(ctx, deployment.ID, "build",
+		fmt.Sprintf("Build completed in %s.", time.Since(started).Round(time.Second)))
+	return nil
 }
 
 func (p *Pipeline) processRollback(ctx context.Context, deployment deployments.Deployment) error {
@@ -438,10 +462,7 @@ func (p *Pipeline) processRollback(ctx context.Context, deployment deployments.D
 		}
 	}
 	if missing {
-		buildCtx, cancel := context.WithTimeout(ctx, 20*time.Minute)
-		err = p.docker.ComposeBuild(buildCtx, workDir, composeFile, envFile, ProjectName(deployment.ProjectSlug))
-		cancel()
-		if err != nil {
+		if err := p.runBuild(ctx, deployment, workDir, composeFile, envFile); err != nil {
 			return err
 		}
 	}
@@ -695,6 +716,9 @@ func (p *Pipeline) pruneSamples(ctx context.Context) {
 	}
 	if _, err := p.store.PruneVolumeSamples(ctx, p.cfg.RetentionDays); err != nil {
 		p.logger.Warn("prune volume samples failed", "error", err)
+	}
+	if _, _, err := p.store.PruneLogs(ctx, p.cfg.LogRetentionDays); err != nil {
+		p.logger.Warn("prune logs failed", "error", err)
 	}
 }
 

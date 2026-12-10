@@ -57,6 +57,7 @@ func main() {
 		StatsInterval:    cfg.statsInterval,
 		VolumeInterval:   cfg.volumeInterval,
 		RetentionDays:    cfg.retentionDays,
+		LogRetentionDays: cfg.logRetentionDays,
 		Probe:            cfg.probe,
 	}, store, logger)
 
@@ -84,6 +85,7 @@ type deployerConfig struct {
 	statsInterval    time.Duration
 	volumeInterval   time.Duration
 	retentionDays    int
+	logRetentionDays int
 	probe            bool
 }
 
@@ -101,6 +103,7 @@ func loadConfig() (deployerConfig, error) {
 		cloudflaredImage: env("CLOUDFLARED_IMAGE", "cloudflare/cloudflared:latest"),
 		workDir:          env("DEPLOYER_WORK_DIR", "/var/lib/tinycloud/deployer"),
 		retentionDays:    90,
+		logRetentionDays: 14,
 		probe:            strings.EqualFold(env("DEPLOYER_PROBE", "true"), "true"),
 	}
 	if cfg.databaseURL == "" {
@@ -136,6 +139,11 @@ func loadConfig() (deployerConfig, error) {
 		return cfg, fmt.Errorf("DEPLOYER_RETENTION_DAYS must be an integer between 1 and 3660")
 	}
 	cfg.retentionDays = retention
+	logRetention, err := strconv.Atoi(env("DEPLOYER_LOG_RETENTION_DAYS", "14"))
+	if err != nil || logRetention < 1 || logRetention > 365 {
+		return cfg, fmt.Errorf("DEPLOYER_LOG_RETENTION_DAYS must be an integer between 1 and 365")
+	}
+	cfg.logRetentionDays = logRetention
 	return cfg, nil
 }
 

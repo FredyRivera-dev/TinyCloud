@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { ChangePlan } from "@/components/deployments/ChangePlan";
+import { BuildLogsPanel } from "@/components/deployments/BuildLogsPanel";
 import { DeploymentButtons, useDeploymentActions } from "@/components/deployments/DeploymentActions";
 import { LogsPanel } from "@/components/deployments/LogsPanel";
 import { InstancesTable } from "@/components/projects/InstancesTable";
@@ -17,7 +18,7 @@ import { usePolling } from "@/hooks/usePolling";
 import { cn } from "@/lib/utils";
 import { ArrowLeft, WarningTriangle } from "iconoir-react";
 
-type Tab = "logs" | "instances" | "changes";
+type Tab = "logs" | "build" | "instances" | "changes";
 
 function Meta({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -128,6 +129,7 @@ export default function DeploymentDetailPage() {
       deployment.change_plan.blocked);
   const tabs: { id: Tab; label: string; show: boolean }[] = [
     { id: "logs", label: "Logs", show: true },
+    { id: "build", label: "Build logs", show: true },
     { id: "instances", label: "Instances", show: true },
     { id: "changes", label: "Changes", show: hasPlan || (deployment.routes ?? []).length > 0 },
   ];
@@ -233,6 +235,7 @@ export default function DeploymentDetailPage() {
         </div>
 
         {tab === "logs" && <LogsPanel key={deployment.id} deploymentId={deployment.id} follow={!!inFlight} />}
+        {tab === "build" && <BuildLogsPanel key={deployment.id} deploymentId={deployment.id} follow={!!inFlight} />}
         {tab === "instances" && <InstancesTab deploymentId={deployment.id} live={isCurrent || !!inFlight} paused={paused} />}
         {tab === "changes" && (
           <div className="space-y-4">

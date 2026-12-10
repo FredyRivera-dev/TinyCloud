@@ -29,7 +29,7 @@ import {
   type ProjectRole,
 } from "@/lib/api";
 import { UserAvatar } from "@/components/users/UserAvatar";
-import { ArrowDown, ArrowUp, Crown, Group, MoreVert, Plus, RefreshDouble, Trash } from "iconoir-react";
+import { ArrowDown, ArrowUp, Crown, Group, MoreVert, Plus, RefreshDouble, ShieldCheck, Trash } from "iconoir-react";
 
 type Props = {
   project: Project;
@@ -196,15 +196,20 @@ export function MembersCard({ project, canManage }: Props) {
                             You
                           </span>
                         )}
+                        {m.role === "admin" && (
+                          <span
+                            role="img"
+                            aria-label="Global admin"
+                            title="Global admin"
+                            className="shrink-0 text-muted-foreground/70"
+                          >
+                            <ShieldCheck className="h-3.5 w-3.5" />
+                          </span>
+                        )}
                       </div>
                       <div className="truncate text-xs text-muted-foreground">@{m.username}</div>
                     </Link>
                     <div className="flex shrink-0 items-center gap-1.5">
-                      {m.role === "admin" && (
-                        <span className="hidden rounded-md bg-amber-500/15 px-2 py-1 text-xs font-medium text-amber-600 dark:text-amber-400 sm:inline-flex">
-                          admin
-                        </span>
-                      )}
                       <span
                         className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium capitalize ${PROJECT_ROLE_STYLES[m.project_role]}`}
                       >

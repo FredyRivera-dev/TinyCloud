@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuthStore } from "@/lib/auth-store";
 import { cn } from "@/lib/utils";
-import { GraphUp, Cloud, Globe, Group, ArrowLeft, ViewGrid, User, Cube, Lock, Settings } from "iconoir-react";
+import { GraphUp, Cloud, Globe, Group, ArrowLeft, ViewGrid, User, Cube, Lock, Settings, Terminal } from "iconoir-react";
 import { IoLogoGithub } from "react-icons/io";
 
 function linkClass(active: boolean) {
@@ -56,6 +56,10 @@ export function MobileNav({ open, onNavigate }: { open: boolean; onNavigate: () 
               <Link href={`/projects/${projectId}/deployments`} className={linkClass(sub === "deployments")}>
                 <Cube className="h-4 w-4" />
                 Deployments
+              </Link>
+              <Link href={`/projects/${projectId}/logs`} className={linkClass(sub === "logs")}>
+                <Terminal className="h-4 w-4" />
+                Logs
               </Link>
               <Link
                 href={`/projects/${projectId}/environment-variables`}

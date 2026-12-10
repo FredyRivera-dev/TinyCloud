@@ -143,12 +143,34 @@ func isBenignNetworkError(err error) bool {
 }
 
 func (d *Docker) ComposeBuild(ctx context.Context, dir, composeFile, envFile, projectName string) error {
-	_, err := d.runner().Run(ctx, dir, "docker", "compose",
+	return d.ComposeBuildStream(ctx, dir, composeFile, envFile, projectName, nil)
+}
+
+// ComposeBuildStream runs the build and forwards its combined output line by
+// line. --progress plain keeps BuildKit output line-oriented so each line can
+// be stored independently.
+func (d *Docker) ComposeBuildStream(ctx context.Context, dir, composeFile, envFile, projectName string, onLine func(string)) error {
+	args := []string{
+		"compose",
 		"--project-name", projectName,
 		"--project-directory", dir,
 		"--env-file", envFile,
 		"-f", composeFile,
-		"build")
+		"build", "--progress", "plain",
+	}
+	if onLine == nil {
+		_, err := d.runner().Run(ctx, dir, "docker", args...)
+		return err
+	}
+	if streamer, ok := d.runner().(StreamCommandRunner); ok {
+		return streamer.RunStream(ctx, dir, "docker", onLine, args...)
+	}
+	output, err := d.runner().Run(ctx, dir, "docker", args...)
+	for _, line := range strings.Split(string(output), "\n") {
+		if line = strings.TrimSuffix(line, "\r"); line != "" {
+			onLine(line)
+		}
+	}
 	return err
 }
 
@@ -192,6 +214,17 @@ func (d *Docker) ProjectContainers(ctx context.Context, projectSlug string) ([]C
 			ids = append(ids, row.ID)
 		}
 	}
+	if len(ids) == 0 {
+		return []ContainerInfo{}, nil
+	}
+	return d.inspect(ctx, ids...)
+}
+
+// ManagedContainers lists every container TinyCloud owns, including stopped
+// ones. The log collector filters on Running; metrics and teardown use the
+// full list.
+func (d *Docker) ManagedContainers(ctx context.Context) ([]ContainerInfo, error) {
+	ids := d.listContainerIDs(ctx, "label=tinycloud.managed=true")
 	if len(ids) == 0 {
 		return []ContainerInfo{}, nil
 	}

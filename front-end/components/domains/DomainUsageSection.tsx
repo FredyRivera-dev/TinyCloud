@@ -1,16 +1,16 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { DomainUsage } from "@/lib/api";
 import { StatsAreaChart, type StatsChartSeries } from "@/components/stats/StatsAreaChart";
-import { Skeleton } from "@/components/ui/skeleton";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+  Chip,
+  EmptyRows,
+  Metric,
+  MetricBand,
+  Panel,
+} from "@/components/stats/DashboardPanel";
+import { Skeleton } from "@/components/ui/skeleton";
 import { GraphUp, OpenInWindow, WarningTriangle } from "iconoir-react";
 
 const PURPLE = "#8b5cf6";
@@ -20,10 +20,16 @@ type Props = {
   usage: DomainUsage | null;
   loading: boolean;
   error: string | null;
-  days: string;
-  onDaysChange: (days: string) => void;
   hasDomains: boolean;
 };
+
+type RouteMetric = "requests" | "bytes" | "visits";
+
+const ROUTE_TABS = [
+  { id: "requests", label: "Requests" },
+  { id: "bytes", label: "Data" },
+  { id: "visits", label: "Visits" },
+] as const;
 
 function formatDay(day: string): string {
   const d = new Date(day.includes("T") ? day : `${day}T12:00:00`);
@@ -44,24 +50,9 @@ function formatBytes(bytes: number): string {
   return `${formatted} ${units[index]}`;
 }
 
-function Kpi({ label, value, sub }: { label: string; value: string; sub?: string }) {
-  return (
-    <div className="flex flex-col gap-1">
-      <span className="text-xs font-medium text-muted-foreground">{label}</span>
-      <span className="text-2xl font-semibold tracking-tight">{value}</span>
-      {sub && <span className="text-xs text-muted-foreground">{sub}</span>}
-    </div>
-  );
-}
+export function DomainUsageSection({ usage, loading, error, hasDomains }: Props) {
+  const [metric, setMetric] = useState<RouteMetric>("requests");
 
-export function DomainUsageSection({
-  usage,
-  loading,
-  error,
-  days,
-  onDaysChange,
-  hasDomains,
-}: Props) {
   const chartData = useMemo(
     () =>
       (usage?.series ?? []).map((point) => ({
@@ -92,164 +83,167 @@ export function DomainUsageSection({
 
   const hasTraffic = (usage?.totals.requests ?? 0) > 0 || (usage?.totals.visits ?? 0) > 0;
 
-  return (
-    <section className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="space-y-1">
-          <h3 className="flex items-center gap-2 text-base font-semibold tracking-tight">
-            <GraphUp className="h-4 w-4" />
-            Usage
-          </h3>
-          <p className="text-xs text-muted-foreground">
-            Traffic through Cloudflare for every linked hostname. Values are estimates from
-            Cloudflare&apos;s sampled HTTP analytics.
-          </p>
-        </div>
-        <Select value={days} onValueChange={(value) => onDaysChange(value ?? "7")}>
-          <SelectTrigger className="w-[130px]">
-            <SelectValue placeholder="Range" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="7">Last 7 days</SelectItem>
-            <SelectItem value="14">Last 14 days</SelectItem>
-            <SelectItem value="30">Last 30 days</SelectItem>
-          </SelectContent>
-        </Select>
+  const metricTotal = usage
+    ? metric === "bytes"
+      ? usage.totals.bytes
+      : metric === "visits"
+        ? usage.totals.visits
+        : usage.totals.requests
+    : 0;
+  const denominator = metricTotal > 0 ? metricTotal : 1;
+
+  if (!hasDomains) {
+    return (
+      <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-border bg-black px-6 py-20 text-center">
+        <GraphUp className="h-6 w-6 text-muted-foreground" />
+        <p className="mt-3 text-sm font-medium">No domains linked yet</p>
+        <p className="mt-1 max-w-md text-xs text-muted-foreground">
+          Link a domain to start collecting request, bandwidth and visit stats.
+        </p>
       </div>
+    );
+  }
 
-      {!hasDomains ? (
-        <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-card px-6 py-12 text-center">
-          <GraphUp className="h-5 w-5" />
-          <p className="mt-2 text-sm font-medium">No domains linked yet</p>
-          <p className="text-xs text-muted-foreground">
-            Link a domain to start collecting request, bandwidth and visit stats.
-          </p>
-        </div>
-      ) : error ? (
-        <div className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-          {error}
-        </div>
-      ) : loading && !usage ? (
-        <div className="space-y-4">
-          <Skeleton className="h-20 w-full" />
-          <Skeleton className="h-64 w-full" />
-          <Skeleton className="h-40 w-full" />
-        </div>
-      ) : usage ? (
-        <>
-          {(usage.warnings ?? []).length > 0 && (
-            <div className="space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-300">
-              {(usage.warnings ?? []).map((warning) => (
-                <p key={warning} className="flex items-start gap-2">
-                  <WarningTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span className="break-words">{warning}</span>
-                </p>
-              ))}
-            </div>
-          )}
+  if (error) {
+    return (
+      <div className="rounded-lg border border-destructive/25 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+        {error}
+      </div>
+    );
+  }
 
-          <div className="rounded-xl border border-border bg-card p-5">
-            <div className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3">
-              <Kpi
-                label="Requests"
-                value={formatNumber(usage.totals.requests)}
-                sub={`last ${usage.days} day${usage.days === 1 ? "" : "s"}`}
-              />
-              <Kpi
-                label="Data transferred"
-                value={formatBytes(usage.totals.bytes)}
-                sub="edge response bytes"
-              />
-              <Kpi
-                label="Visits"
-                value={formatNumber(usage.totals.visits)}
-                sub="unique-ish sessions"
-              />
-            </div>
-            <p className="mt-5 border-t border-border pt-4 text-xs text-muted-foreground">
-              Updated{" "}
-              {new Date(usage.generated_at).toLocaleString("en-US", {
-                month: "short",
-                day: "numeric",
-                hour: "numeric",
-                minute: "2-digit",
-              })}
-              . Cached for one minute.
+  if (loading && !usage) {
+    return (
+      <div className="space-y-4">
+        <Skeleton className="h-[430px] w-full rounded-lg" />
+        <Skeleton className="h-44 w-full rounded-lg" />
+      </div>
+    );
+  }
+
+  if (!usage) return null;
+
+  return (
+    <div className="space-y-4">
+      {(usage.warnings ?? []).length > 0 && (
+        <div className="space-y-2 rounded-lg border border-amber-500/20 bg-amber-500/[0.06] px-4 py-3 text-xs text-amber-300">
+          {(usage.warnings ?? []).map((warning) => (
+            <p key={warning} className="flex items-start gap-2">
+              <WarningTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span className="break-words">{warning}</span>
             </p>
-          </div>
+          ))}
+        </div>
+      )}
 
-          {hasTraffic ? (
-            <div className="rounded-xl border border-border bg-card p-5">
-              <h4 className="mb-2 text-xs font-medium text-muted-foreground">
-                Requests and visits per day
-              </h4>
-              <StatsAreaChart
-                series={series}
-                data={chartData}
-                xKey="day"
-                xTickFormatter={(value) => formatDay(value)}
-                yTickFormatter={(value) => formatNumber(value)}
-                className="h-64 sm:h-72"
-              />
-            </div>
+      <MetricBand
+        columns={3}
+        footer={
+          hasTraffic ? (
+            <StatsAreaChart
+              hideHeader
+              series={series}
+              data={chartData}
+              xKey="day"
+              xTickFormatter={(value) => formatDay(value)}
+              yTickFormatter={(value) => formatNumber(value)}
+              className="h-[280px] sm:h-[320px]"
+            />
           ) : (
-            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-card px-6 py-12 text-center">
-              <GraphUp className="h-5 w-5" />
+            <div className="flex h-[280px] flex-col items-center justify-center text-center sm:h-[320px]">
+              <GraphUp className="h-5 w-5 text-muted-foreground" />
               <p className="mt-2 text-sm font-medium">No traffic in this range</p>
-              <p className="text-xs text-muted-foreground">
-                Cloudflare will report requests here after the domain receives its first
-                visitors.
+              <p className="mt-1 max-w-sm text-xs text-muted-foreground">
+                Cloudflare will report requests here after the domain receives its first visitors.
               </p>
             </div>
-          )}
+          )
+        }
+      >
+        <Metric
+          label="Requests"
+          value={formatNumber(usage.totals.requests)}
+          chip={`last ${usage.days} day${usage.days === 1 ? "" : "s"}`}
+        />
+        <Metric
+          label="Data transferred"
+          value={formatBytes(usage.totals.bytes)}
+          chip="edge bytes"
+        />
+        <Metric
+          label="Visits"
+          value={formatNumber(usage.totals.visits)}
+          chip="approx. sessions"
+        />
+      </MetricBand>
 
-          <div className="overflow-x-auto rounded-xl border border-border bg-card">
-            <table className="w-full min-w-[620px] text-sm">
-              <thead className="border-b border-border text-left text-xs text-muted-foreground">
-                <tr>
-                  <th className="px-4 py-3 font-medium">Hostname</th>
-                  <th className="px-4 py-3 font-medium">Domain</th>
-                  <th className="px-4 py-3 text-right font-medium">Requests</th>
-                  <th className="px-4 py-3 text-right font-medium">Data</th>
-                  <th className="px-4 py-3 text-right font-medium">Visits</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {usage.routes.map((route) => (
-                  <tr key={`${route.domain_id}-${route.hostname}`}>
-                    <td className="px-4 py-3">
+      <Panel
+        tabs={[...ROUTE_TABS]}
+        active={metric}
+        onTabChange={(id) => setMetric(id as RouteMetric)}
+        rightLabel="Share"
+      >
+        {usage.routes.length === 0 ? (
+          <EmptyRows>No hostnames have received traffic in this range.</EmptyRows>
+        ) : (
+          <ul>
+            {usage.routes.map((route) => {
+              const value =
+                metric === "bytes"
+                  ? route.bytes
+                  : metric === "visits"
+                    ? route.visits
+                    : route.requests;
+              const share = Math.min(100, (value / denominator) * 100);
+              const display = metric === "bytes" ? formatBytes(value) : formatNumber(value);
+              return (
+                <li
+                  key={`${route.domain_id}-${route.hostname}`}
+                  className="flex items-center gap-3 rounded-md px-2.5 py-[7px] transition-colors hover:bg-muted/50"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 items-center gap-2">
                       <a
                         href={`https://${route.hostname}`}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-1 font-medium hover:underline"
+                        className="inline-flex min-w-0 items-center gap-1 text-[13px] font-medium hover:underline"
                       >
-                        {route.hostname}
-                        <OpenInWindow className="h-3 w-3 text-muted-foreground" />
+                        <span className="truncate">{route.hostname}</span>
+                        <OpenInWindow className="h-3 w-3 shrink-0 text-muted-foreground" />
                       </a>
-                      {route.kind === "main" && (
-                        <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-[10px] capitalize text-muted-foreground">
-                          main
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-muted-foreground">{route.domain_name}</td>
-                    <td className="px-4 py-3 text-right tabular-nums">
-                      {formatNumber(route.requests)}
-                    </td>
-                    <td className="px-4 py-3 text-right tabular-nums">
-                      {formatBytes(route.bytes)}
-                    </td>
-                    <td className="px-4 py-3 text-right tabular-nums">
-                      {formatNumber(route.visits)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </>
-      ) : null}
-    </section>
+                      <Chip tone={route.kind === "main" ? "info" : "neutral"}>
+                        {route.kind === "main" ? "main" : "service"}
+                      </Chip>
+                    </div>
+                    <p className="truncate text-[11px] text-muted-foreground">{route.domain_name}</p>
+                  </div>
+                  <span className="shrink-0 rounded bg-muted/50 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-foreground/80">
+                    {share.toFixed(0)}%
+                  </span>
+                  <span className="w-16 shrink-0 text-right text-xs font-medium tabular-nums">
+                    {display}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Panel>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-muted-foreground">
+        <span>
+          Updated{" "}
+          {new Date(usage.generated_at).toLocaleString("en-US", {
+            month: "short",
+            day: "numeric",
+            hour: "numeric",
+            minute: "2-digit",
+          })}
+          . Cached for one minute.
+        </span>
+        <span>Sampled estimates from Cloudflare</span>
+      </div>
+    </div>
   );
 }
