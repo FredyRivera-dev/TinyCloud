@@ -56,10 +56,13 @@ jobs:
 
             const indexPath = "cli/src/index.ts";
             const source = fs.readFileSync(indexPath, "utf8");
-            const updated = source.replace(/\.version\("[^"]+"\)/, `.version("${process.env.VERSION}")`);
-            if (updated === source) {
+            if (!/\.version\("[^"]+"\)/.test(source)) {
               throw new Error("Could not find the CLI .version(...) call to update");
             }
+            const updated = source.replace(
+              /\.version\("[^"]+"\)/,
+              () => `.version("${process.env.VERSION}")`,
+            );
             fs.writeFileSync(indexPath, updated);
           '
 
