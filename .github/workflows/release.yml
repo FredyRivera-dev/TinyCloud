@@ -1,0 +1,125 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build release assets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the tagged source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: cli/package-lock.json
+
+      - name: Read the release version
+        id: version
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
+            echo "Refusing to release from malformed tag: $TAG" >&2
+            exit 1
+          fi
+          printf 'tag=%s\nversion=%s\n' "$TAG" "$version" >> "$GITHUB_OUTPUT"
+
+      - name: Sync the CLI version with the tag
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const pkgPath = "cli/package.json";
+            const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+            pkg.version = process.env.VERSION;
+            fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
+
+            const indexPath = "cli/src/index.ts";
+            const source = fs.readFileSync(indexPath, "utf8");
+            const updated = source.replace(/\.version\("[^"]+"\)/, `.version("${process.env.VERSION}")`);
+            if (updated === source) {
+              throw new Error("Could not find the CLI .version(...) call to update");
+            }
+            fs.writeFileSync(indexPath, updated);
+          '
+
+      - name: Build and test the CLI
+        working-directory: cli
+        shell: bash
+        run: |
+          npm ci
+          npm run build
+          npm test
+
+      - name: Prepare release assets
+        shell: bash
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -Eeuo pipefail
+          mkdir -p release-assets
+
+          cp install/full.sh release-assets/install-full.sh
+          cp install/cli.sh release-assets/install-cli.sh
+          perl -i -pe 's/__TINYCLOUD_VERSION__/$ENV{TAG}/g' \
+            release-assets/install-full.sh \
+            release-assets/install-cli.sh
+
+          expected_cli_tgz="tinycloud-cli-${VERSION}.tgz"
+          (cd cli && npm pack --pack-destination "$GITHUB_WORKSPACE/release-assets" >/dev/null)
+          test -f "release-assets/${expected_cli_tgz}"
+
+          git archive \
+            --format=tar.gz \
+            --prefix=tinycloud/ \
+            --output="release-assets/tinycloud-source.tar.gz" \
+            "$TAG"
+
+          (
+            cd release-assets
+            sha256sum \
+              install-full.sh \
+              install-cli.sh \
+              "$expected_cli_tgz" \
+              tinycloud-source.tar.gz \
+              > checksums.txt
+          )
+
+          ls -lh release-assets
+          cat release-assets/checksums.txt
+
+      - name: Publish the GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -Eeuo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "TinyCloud ${TAG}" \
+              --generate-notes
+          fi

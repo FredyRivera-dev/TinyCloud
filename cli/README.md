@@ -1,8 +1,10 @@
 # TinyCloud CLI
 
-CLI to generate, validate and document the `tinycloud.json` file used by TinyCloud.
+CLI to generate, validate and document the `tinycloud.json` file used by TinyCloud, and to manage a local TinyCloud server installation through the separate `server` namespace.
 
 `tinycloud.json` lives at the root of a repository, next to a Docker Compose file. It tells TinyCloud which compose services are web apps to expose on a domain, which ones are databases, and what resources and persistent volumes they use. The CLI can validate the file against the compose, resolve the model Compose actually builds, inspect the deployment plan, compare changes against a previous deployment and list the environment variables that the TinyCloud UI must provide.
+
+The project commands work on a repository and never talk to a TinyCloud instance. The `server` commands work on the TinyCloud server installed on the same host through Docker Compose. They do not call the API, they are not logged in to any instance, and they do not manage user projects or deployments.
 
 ## Requirements
 
@@ -134,6 +136,48 @@ tinycloud env . --check .env.production --format json
 ```
 
 `--format example` cannot be combined with `--check`.
+
+### `tinycloud server ...`
+
+Manage the local TinyCloud server installation on this host. This namespace
+is separate from the project commands above: it only delegates to Docker
+Compose and to `install/full.sh`. It needs an existing installation for
+every command except `install`, and it can be pointed at one with
+`--install-dir` or `TINYCLOUD_INSTALL_DIR`.
+
+```sh
+tinycloud server install [--version X.Y.Z] [--install-dir <path>] [--dry-run]
+tinycloud server start   [--install-dir <path>] [--build]
+tinycloud server stop    [--install-dir <path>] [--timeout <seconds>]
+tinycloud server restart [--install-dir <path>] [--build]
+tinycloud server status  [--install-dir <path>] [--json]
+tinycloud server logs    [service] [--install-dir <path>] [-f] [--tail <n|all>]
+tinycloud server update  [--version X.Y.Z] [--install-dir <path>] [--dry-run]
+```
+
+- The install directory is resolved in this order: `--install-dir`,
+  `TINYCLOUD_INSTALL_DIR`, `/opt/tinycloud`, then
+  `$XDG_DATA_HOME/tinycloud` or `~/.local/share/tinycloud`. An installation
+  is recognized by `app/docker/docker.prod.full.yml` plus its `.env`. The
+  CLI never prints `.env` values.
+- `install` and `update` delegate to `install/full.sh`. For an existing
+  installation they reuse the local script in `app/install/full.sh` and the
+  version recorded in `VERSION`; for a fresh installation or an explicit
+  `--version`, they download the canonical installer for that release. The
+  existing `.env` and Docker volumes are preserved.
+- `start` runs `docker compose up -d` and `restart` runs
+  `docker compose restart`. `--build` switches both to `up -d --build`.
+- `stop` runs `docker compose stop`. It never deletes volumes, and there is
+  deliberately no `server uninstall` command yet.
+- `status` runs `docker compose ps`, with `--json` passing
+  `--format json`.
+- `logs` runs `docker compose logs` with `--tail 100` by default. `-f`
+  follows, and an optional service name limits the output.
+
+Server subcommands stream the underlying compose output and exit with its
+exit code. They select their target only through `--install-dir`, because
+their target is host infrastructure, not a repository. See
+[`../install/README.md`](../install/README.md) for the full installer design.
 
 ### `tinycloud docs`
 

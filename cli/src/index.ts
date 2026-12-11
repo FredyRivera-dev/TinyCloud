@@ -21,6 +21,18 @@ import {
 import { compareProject, loadBaseline } from "./changes.js";
 import { DOC_FORMATS, renderDocs } from "./docs.js";
 import { renderDoctor, runDoctor } from "./doctor.js";
+import {
+  planServerInstall,
+  resolveServerInstall,
+  runServerCompose,
+  runServerInstallPlan,
+  serverInstallPlanLines,
+  serverLogsArgs,
+  serverRestartArgs,
+  serverStartArgs,
+  serverStatusArgs,
+  serverStopArgs,
+} from "./server.js";
 import { checkEnvironmentFile } from "./env.js";
 import { WizardCancelled, runWizard } from "./wizard.js";
 import { configPathFor, formatIssues, pathExists, writeConfig } from "./utils.js";
@@ -57,9 +69,38 @@ async function printEnvironmentHint(targetDir: string): Promise<void> {
   if (hint !== undefined) console.log(hint);
 }
 
+function normalizeServerVersionArg(args: readonly string[]): string[] {
+  if (args[0] !== "server") return [...args];
+  const subcommand = args[1];
+  if (subcommand !== "install" && subcommand !== "update") return [...args];
+
+  let optionsEnded = false;
+  return args.map((arg, index) => {
+    if (index < 2) return arg;
+    if (!optionsEnded && arg === "--") {
+      optionsEnded = true;
+      return arg;
+    }
+    if (optionsEnded) return arg;
+    if (arg === "--version") return "--release";
+    if (arg.startsWith("--version=")) return `--release=${arg.slice("--version=".length)}`;
+    return arg;
+  });
+}
+
+async function runServerAction(action: () => Promise<number>): Promise<void> {
+  try {
+    const code = await action();
+    if (code !== 0) process.exitCode = code;
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
+}
+
 const program = new Command()
   .name("tinycloud")
-  .description("TinyCloud CLI: generate and validate tinycloud.json")
+  .description("TinyCloud CLI: generate and validate tinycloud.json, and manage a local TinyCloud server")
   .version("1.0.0");
 
 program
@@ -260,6 +301,125 @@ program
     }
   });
 
+const server = program
+  .command("server")
+  .description(
+    "Manage the local TinyCloud server installation on this host (Docker Compose only, no API)",
+  );
+
+server
+  .command("install")
+  .description("Install or reinstall the local TinyCloud server through install/full.sh")
+  .option("--install-dir <path>", "server install directory")
+  .option("--release <version>", "release to install: main, latest or X.Y.Z (also accepted as --version)")
+  .option("--dry-run", "print the install plan without running it", false)
+  .action(async (options) =>
+    runServerAction(async () => {
+      const plan = await planServerInstall({
+        installDir: options.installDir,
+        ...(options.release ? { version: options.release } : {}),
+      });
+      process.stdout.write(serverInstallPlanLines(plan).join("\n") + "\n");
+      if (options.dryRun) return 0;
+      return await runServerInstallPlan(plan);
+    }),
+  );
+
+server
+  .command("start")
+  .description("Start the local TinyCloud server")
+  .option("--install-dir <path>", "server install directory")
+  .option("--build", "rebuild images before starting", false)
+  .action(async (options) =>
+    runServerAction(async () => {
+      const install = await resolveServerInstall({ installDir: options.installDir });
+      return await runServerCompose(install, serverStartArgs({ build: options.build }));
+    }),
+  );
+
+server
+  .command("stop")
+  .description("Stop the local TinyCloud server containers (volumes are preserved)")
+  .option("--install-dir <path>", "server install directory")
+  .option("--timeout <seconds>", "seconds to wait for containers to stop")
+  .action(async (options) =>
+    runServerAction(async () => {
+      const install = await resolveServerInstall({ installDir: options.installDir });
+      return await runServerCompose(
+        install,
+        serverStopArgs({ timeout: options.timeout }),
+      );
+    }),
+  );
+
+server
+  .command("restart")
+  .description("Restart the local TinyCloud server containers")
+  .option("--install-dir <path>", "server install directory")
+  .option("--build", "rebuild images while restarting", false)
+  .action(async (options) =>
+    runServerAction(async () => {
+      const install = await resolveServerInstall({ installDir: options.installDir });
+      return await runServerCompose(
+        install,
+        serverRestartArgs({ build: options.build }),
+      );
+    }),
+  );
+
+server
+  .command("status")
+  .description("Show the status of the local TinyCloud server containers")
+  .option("--install-dir <path>", "server install directory")
+  .option("--json", "print docker compose ps as JSON", false)
+  .action(async (options) =>
+    runServerAction(async () => {
+      const install = await resolveServerInstall({ installDir: options.installDir });
+      return await runServerCompose(
+        install,
+        serverStatusArgs({ json: options.json }),
+      );
+    }),
+  );
+
+server
+  .command("logs")
+  .description("Show logs from the local TinyCloud server containers")
+  .argument("[service]", "compose service name")
+  .option("--install-dir <path>", "server install directory")
+  .option("-f, --follow", "follow log output", false)
+  .option("--tail <value>", "number of lines to show, or all", "100")
+  .action(async (service, options) =>
+    runServerAction(async () => {
+      const install = await resolveServerInstall({ installDir: options.installDir });
+      return await runServerCompose(
+        install,
+        serverLogsArgs(service, {
+          follow: options.follow,
+          tail: options.tail,
+        }),
+      );
+    }),
+  );
+
+server
+  .command("update")
+  .description("Update the local TinyCloud server through install/full.sh (the .env is preserved)")
+  .option("--install-dir <path>", "server install directory")
+  .option("--release <version>", "release to install: main, latest or X.Y.Z (also accepted as --version)")
+  .option("--dry-run", "print the update plan without running it", false)
+  .action(async (options) =>
+    runServerAction(async () => {
+      const plan = await planServerInstall({
+        installDir: options.installDir,
+        ...(options.release ? { version: options.release } : {}),
+      });
+      process.stdout.write(serverInstallPlanLines(plan).join("\n") + "\n");
+      if (options.dryRun) return 0;
+      return await runServerInstallPlan(plan);
+    }),
+  );
+
 program
   .command("docs")
   .description("Print the tinycloud.json reference (for humans and agents)")
@@ -270,4 +430,6 @@ program
     process.stdout.write(renderDocs(options.format));
   });
 
-await program.parseAsync();
+await program.parseAsync(normalizeServerVersionArg(process.argv.slice(2)), {
+  from: "user",
+});

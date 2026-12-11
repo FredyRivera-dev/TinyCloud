@@ -24,6 +24,11 @@ coverage.out
 # CLI build output
 cli/dist/
 
+# Installer Worker build output and local state
+workers/installer/node_modules/
+workers/installer/.wrangler/
+.wrangler/
+
 # Tooling caches
 .turbo/
 *.tsbuildinfo
