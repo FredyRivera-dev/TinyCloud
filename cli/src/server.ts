@@ -134,12 +134,13 @@ export function composeArgs(
   install: ServerInstall,
   args: readonly string[],
 ): string[] {
+  // No --project-directory on purpose: the build contexts in
+  // docker/docker.prod.full.yml are relative to the compose file location
+  // (app/docker), so ../back-end must resolve inside the downloaded tree.
   return [
     "compose",
     "--env-file",
     install.envFile,
-    "--project-directory",
-    install.appDir,
     "-f",
     install.composeFile,
     ...args,

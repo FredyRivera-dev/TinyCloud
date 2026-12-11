@@ -373,9 +373,11 @@ install_source() {
 }
 
 compose() {
+  # No --project-directory on purpose: the build contexts in
+  # docker/docker.prod.full.yml are relative to the compose file location
+  # (app/docker), so ../back-end must resolve inside the downloaded tree.
   docker compose \
     --env-file "$ENV_FILE" \
-    --project-directory "$APP_DIR" \
     -f "$APP_DIR/docker/docker.prod.full.yml" \
     "$@"
 }

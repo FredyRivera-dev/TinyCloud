@@ -94,15 +94,13 @@ test("resolveServerInstall rejects a missing explicit installation", async (t) =
   );
 });
 
-test("composeArgs pins the env file, project directory and compose file", async (t) => {
+test("composeArgs pins the env file and compose file", async (t) => {
   const root = await tempRoot(t);
   const install = await createInstall(root);
   assert.deepEqual(composeArgs(install, ["ps"]), [
     "compose",
     "--env-file",
     install.envFile,
-    "--project-directory",
-    install.appDir,
     "-f",
     install.composeFile,
     "ps",
