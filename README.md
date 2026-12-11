@@ -65,8 +65,33 @@ It is intentionally not:
 - **Projects & teams**: Admin-managed users, project owners and members, with emails visible only to their owner and admins.
 - **First-run setup**: Create the first administrator from the web UI; registration stays closed after that.
 - **Host & container stats**: CPU, memory, disk and uptime for the host, plus container history per project.
+- **Database Studio**: For Postgres projects, visualize schemas and relationships, run SQL, and browse or edit table rows from the project workspace.
 - **TinyCloud CLI**: Generate, validate, inspect and diff `tinycloud.json` before deploying, and manage a local server installation with `tinycloud server ...`.
 - **Self-hosted**: Postgres, a Go API, a Next.js UI and a deployer that is the only component with Docker access.
+
+## 📸 Screenshots
+
+These are only a few representative screenshots from the platform. They do not show the complete TinyCloud interface, which also includes deployments, logs, environment variables, members, settings and admin screens, and more.
+
+**Overview**: projects, health and recent deployments across the instance.
+
+![TinyCloud overview with projects and recent deployments](images/tiny1.png)
+
+**Database Studio**: the schema visualizer for a Postgres project, with tables, columns, relationships and copy-as-SQL.
+
+![TinyCloud Database Studio schema visualizer](images/tiny5.png)
+
+**Analytics**: traffic, visits, error rate and data transferred for a project hostname.
+
+![TinyCloud project analytics dashboard](images/tiny2.png)
+
+**Analytics breakdown**: paths, hostnames, status codes, countries, devices, browsers and operating systems.
+
+![TinyCloud analytics breakdown by path, status, country, device and operating system](images/tiny3.png)
+
+**Request logs**: recent edge requests with filters for status, method, hostname and path.
+
+![TinyCloud request logs with filters](images/tiny4.png)
 
 ## 🛠️ Development mode
 
