@@ -57,6 +57,18 @@ test("health endpoint does not touch GitHub or the cache", async () => {
   assert.equal(await response.text(), "ok\n");
 });
 
+test("root help uses the request origin instead of a placeholder", async () => {
+  const response = await worker.fetch(
+    new Request("https://installer.example.test/"),
+    {},
+    { waitUntil: () => undefined } as ExecutionContext,
+  );
+  assert.equal(response.status, 200);
+  const body = await response.text();
+  assert.ok(body.includes("https://installer.example.test/installer/full"));
+  assert.ok(!body.includes("YOUR-DOMAIN"));
+});
+
 test("invalid versions are rejected before any upstream fetch", async () => {
   const response = await worker.fetch(
     new Request("https://installer.example.test/installer/full?v=%2e%2e%2fmain"),

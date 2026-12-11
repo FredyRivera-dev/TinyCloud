@@ -51,13 +51,20 @@ The scripts served from a release already carry their tag embedded, so a
 pinned URL installs that exact version even when no flag is passed:
 
 ```bash
-curl -fsSL https://tinycloudapp.online/installer/full?v=1.2.3 | bash
-curl -fsSL https://tinycloudapp.online/installer/cli?v=1.2.3 | bash
+curl -fsSL https://installer.tinycloudapp.online/installer/full?v=1.2.3 | bash
+curl -fsSL https://installer.tinycloudapp.online/installer/cli?v=1.2.3 | bash
 ```
 
 For branch installs there is no checksum file in GitHub, so the scripts print
 a warning and rely on TLS integrity only. Release installs verify
 `tinycloud-source.tar.gz` against `checksums.txt` when `sha256sum` exists.
+
+Current live status, verified against
+`https://installer.tinycloudapp.online`: the Worker is deployed and
+`?v=main` serves the branch scripts with `200`. No GitHub release has been
+published yet, so omitting `v`, using `latest`, or pinning a version
+correctly returns `404` until the first tag triggers the release workflow.
+Until then, append `?v=main` to the canonical installer URLs.
 
 ## Full server installer
 
@@ -65,15 +72,14 @@ The full installer is for a Linux server. It is not supported on macOS or
 Windows because the production stack mounts host metrics and the Docker
 socket.
 
-Canonical commands, once the Worker route exists:
+Canonical commands:
 
 ```bash
-curl -fsSL https://tinycloudapp.online/installer/full | bash
-curl -fsSL https://tinycloudapp.online/installer/full | bash -s -- --version 1.2.3
+curl -fsSL https://installer.tinycloudapp.online/installer/full | bash
+curl -fsSL https://installer.tinycloudapp.online/installer/full | bash -s -- --version 1.2.3
 ```
 
-The same script works directly from the repository before any Worker is
-deployed:
+The same script also works directly from the repository without the Worker:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/FredyRivera-dev/tinycloud/main/install/full.sh | bash
@@ -136,11 +142,11 @@ The CLI installer puts the developer command on a laptop or CI machine. It
 does not start a server.
 
 ```bash
-curl -fsSL https://tinycloudapp.online/installer/cli | bash
-curl -fsSL https://tinycloudapp.online/installer/cli | bash -s -- --version 1.2.3
+curl -fsSL https://installer.tinycloudapp.online/installer/cli | bash
+curl -fsSL https://installer.tinycloudapp.online/installer/cli | bash -s -- --version 1.2.3
 ```
 
-From the repository, before any Worker route exists:
+From the repository, without the Worker:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/FredyRivera-dev/tinycloud/main/install/cli.sh | bash
@@ -264,15 +270,10 @@ The `name` in `workers/installer/wrangler.jsonc` must match the Worker name
 in the dashboard. The repository defaults to the public
 `FredyRivera-dev/tinycloud` repository through the `GITHUB_REPO` variable.
 
-Pick one public route in `wrangler.jsonc`, currently commented at the bottom
-of the file:
-
-- Recommended: a dedicated subdomain such as
-  `installer.tinycloudapp.online` as a custom domain. It cannot collide with
-  the TinyCloud web app or its tunnel.
-- Alternative: `tinycloudapp.online/installer/*` on the existing zone, only
-  when that zone is proxied through the Worker and no tunnel route owns the
-  same paths.
+The live public route is the dedicated subdomain
+`installer.tinycloudapp.online`, declared as a custom domain in
+`wrangler.jsonc`. It cannot collide with the TinyCloud web app or its
+tunnel. Keep that route when redeploying from this monorepo.
 
 The Cache API only takes effect behind a custom domain or route. On
 `*.workers.dev` every request proxies to GitHub, which is still correct and

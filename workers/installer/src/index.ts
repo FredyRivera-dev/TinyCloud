@@ -91,17 +91,17 @@ function textResponse(
   });
 }
 
-function installerHelp(): string {
+function installerHelp(origin: string): string {
   return [
     "TinyCloud installers",
     "",
     "Full server install (Linux, Docker required):",
-    "  curl -fsSL https://YOUR-DOMAIN/installer/full | bash",
-    "  curl -fsSL https://YOUR-DOMAIN/installer/full?v=1.2.3 | bash",
+    `  curl -fsSL ${origin}/installer/full | bash`,
+    `  curl -fsSL ${origin}/installer/full?v=1.2.3 | bash`,
     "",
     "CLI install for developers (Node.js 20+ required):",
-    "  curl -fsSL https://YOUR-DOMAIN/installer/cli | bash",
-    "  curl -fsSL https://YOUR-DOMAIN/installer/cli?v=1.2.3 | bash",
+    `  curl -fsSL ${origin}/installer/cli | bash`,
+    `  curl -fsSL ${origin}/installer/cli?v=1.2.3 | bash`,
     "",
     "Versions: omit v for the latest release, use v=main for the development",
     "branch, or pin an exact release with v=1.2.3.",
@@ -131,7 +131,7 @@ export default {
     const kind = parseInstallerPath(url.pathname);
     if (!kind) {
       if (url.pathname === "/" || url.pathname === "/installer") {
-        return textResponse(installerHelp(), 200, {
+        return textResponse(installerHelp(url.origin), 200, {
           "Cache-Control": "public, max-age=60",
         });
       }

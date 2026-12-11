@@ -23,8 +23,8 @@ usage() {
 TinyCloud CLI installer
 
 Usage:
-  curl -fsSL https://tinycloudapp.online/installer/cli | bash
-  curl -fsSL https://tinycloudapp.online/installer/cli | bash -s -- --version 1.2.3
+  curl -fsSL https://installer.tinycloudapp.online/installer/cli | bash
+  curl -fsSL https://installer.tinycloudapp.online/installer/cli | bash -s -- --version 1.2.3
 
 Options:
   --version <main|latest|X.Y.Z>  Release to install (default: $(normalize_version "$TC_DEFAULT_VERSION"))

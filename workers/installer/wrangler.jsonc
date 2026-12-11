@@ -9,21 +9,12 @@
   },
   "vars": {
     "GITHUB_REPO": "FredyRivera-dev/tinycloud"
-  }
-  // Custom domain, pick one and uncomment in wrangler.jsonc (or set the route
-  // in the Cloudflare dashboard under Settings > Domains & Routes):
-  //
-  // Dedicated subdomain (recommended, cannot collide with the TinyCloud web
-  // app or its tunnel):
-  // "routes": [
-  //   { "pattern": "installer.tinycloudapp.online", "custom_domain": true }
-  // ],
-  //
-  // Same zone as the platform, installer paths only:
-  // "routes": [
-  //   { "pattern": "tinycloudapp.online/installer/*", "zone_name": "tinycloudapp.online" }
-  // ],
-  //
-  // The Cache API only takes effect behind a custom domain or route. On
-  // *.workers.dev it is a no-op and every request proxies to GitHub.
+  },
+  // Live custom domain, verified against https://installer.tinycloudapp.online.
+  // The dedicated subdomain cannot collide with the TinyCloud web app or its
+  // tunnel. The Cache API only takes effect behind a custom domain or route;
+  // on *.workers.dev it is a no-op and every request proxies to GitHub.
+  "routes": [
+    { "pattern": "installer.tinycloudapp.online", "custom_domain": true }
+  ]
 }

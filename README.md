@@ -48,7 +48,7 @@ release assets and the installer Worker.
 **Full server (Linux with Docker):**
 
 ```bash
-curl -fsSL https://tinycloudapp.online/installer/full | bash
+curl -fsSL https://installer.tinycloudapp.online/installer/full | bash
 ```
 
 The full installer downloads the selected release, generates the instance
@@ -59,7 +59,7 @@ updates the source tree and preserves the `.env` and Docker volumes.
 **CLI only (Node.js 20+):**
 
 ```bash
-curl -fsSL https://tinycloudapp.online/installer/cli | bash
+curl -fsSL https://installer.tinycloudapp.online/installer/cli | bash
 ```
 
 This installs the `tinycloud` command for generating and validating
@@ -79,8 +79,11 @@ tinycloud server logs
 tinycloud server update
 ```
 
-The raw scripts in [`install/`](install/) also work directly from GitHub
-until the installer Worker route is deployed:
+The installer Worker is live at `installer.tinycloudapp.online` for the
+`main` branch scripts. Until the first GitHub release is published, append
+`?v=main` to the canonical commands above; `latest` and pinned versions
+return `404` by design because no release assets exist yet. The raw scripts
+in [`install/`](install/) also work directly from GitHub:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/FredyRivera-dev/tinycloud/main/install/full.sh | bash

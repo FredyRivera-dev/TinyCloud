@@ -30,8 +30,8 @@ usage() {
 TinyCloud full installer
 
 Usage:
-  curl -fsSL https://tinycloudapp.online/installer/full | bash
-  curl -fsSL https://tinycloudapp.online/installer/full | bash -s -- --version 1.2.3
+  curl -fsSL https://installer.tinycloudapp.online/installer/full | bash
+  curl -fsSL https://installer.tinycloudapp.online/installer/full | bash -s -- --version 1.2.3
 
 Options:
   --version <main|latest|X.Y.Z>  Release to install (default: $(normalize_version "$TC_DEFAULT_VERSION"))
