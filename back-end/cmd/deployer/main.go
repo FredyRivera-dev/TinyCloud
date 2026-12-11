@@ -13,6 +13,7 @@ import (
 	_ "time/tzdata"
 
 	"tinycloud/backend/internal/database"
+	"tinycloud/backend/internal/dbstudio"
 	"tinycloud/backend/internal/deploy"
 	"tinycloud/backend/internal/deployments"
 )
@@ -60,6 +61,14 @@ func main() {
 		LogRetentionDays: cfg.logRetentionDays,
 		Probe:            cfg.probe,
 	}, store, logger)
+
+	databaseWorker := deploy.NewDatabaseWorker(dbstudio.NewStore(pool), deploy.DatabaseWorkerConfig{
+		DeployerID:     cfg.deployerID,
+		LeaseTTL:       cfg.leaseTTL,
+		HeartbeatEvery: cfg.heartbeatEvery,
+		PollInterval:   500 * time.Millisecond,
+	}, logger)
+	go databaseWorker.Run(ctx)
 
 	logger.Info("deployer started",
 		"deployer_id", cfg.deployerID,

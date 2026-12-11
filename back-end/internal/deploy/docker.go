@@ -194,6 +194,49 @@ func (d *Docker) ComposeDown(ctx context.Context, dir, composeFile, envFile, pro
 	return err
 }
 
+// RunInput runs a command with stdin. Docker exec uses it to stream SQL to
+// psql inside a project container.
+func (d *Docker) RunInput(ctx context.Context, input []byte, name string, args ...string) ([]byte, error) {
+	runner, ok := d.runner().(InputCommandRunner)
+	if !ok {
+		return nil, fmt.Errorf("command runner does not support stdin")
+	}
+	return runner.RunInput(ctx, input, "", name, args...)
+}
+
+// FindProjectService returns the running container of one project service.
+// Old deployments can leave stopped containers with the same labels, so it
+// inspects every match and prefers a running one.
+func (d *Docker) FindProjectService(ctx context.Context, projectID, service string) (ContainerInfo, error) {
+	output, err := d.runner().Run(ctx, "", "docker", "ps",
+		"-a",
+		"--filter", "label=tinycloud.project-id="+projectID,
+		"--filter", "label=tinycloud.service="+service,
+		"--format", "{{.ID}}")
+	if err != nil {
+		return ContainerInfo{}, err
+	}
+	ids := make([]string, 0)
+	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
+		if id := strings.TrimSpace(line); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return ContainerInfo{}, fmt.Errorf("database service %s was not found", service)
+	}
+	infos, err := d.inspect(ctx, ids...)
+	if err != nil {
+		return ContainerInfo{}, err
+	}
+	for _, info := range infos {
+		if info.Running {
+			return info, nil
+		}
+	}
+	return ContainerInfo{}, fmt.Errorf("database service %s is not running", service)
+}
+
 func (d *Docker) ProjectContainers(ctx context.Context, projectSlug string) ([]ContainerInfo, error) {
 	output, err := d.runner().Run(ctx, "", "docker", "ps", "-a",
 		"--filter", "label=tinycloud.project="+projectSlug,

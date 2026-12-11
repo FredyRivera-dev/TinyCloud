@@ -17,6 +17,7 @@ import (
 	"tinycloud/backend/internal/cloudflare"
 	"tinycloud/backend/internal/config"
 	"tinycloud/backend/internal/database"
+	"tinycloud/backend/internal/dbstudio"
 	"tinycloud/backend/internal/deployments"
 	"tinycloud/backend/internal/domains"
 	"tinycloud/backend/internal/github"
@@ -130,8 +131,9 @@ func main() {
 	go domainService.Reconcile(ctx)
 
 	deploymentStore := deployments.NewStore(pool)
+	dbJobStore := dbstudio.NewStore(pool)
 	authManager := auth.NewManager(cfg.JWTSecret, cfg.JWTExpiry)
-	handler := api.New(cfg, pool, userStore, projectStore, statsStore, domainService, githubService, deploymentStore, cipher, authManager, logger)
+	handler := api.New(cfg, pool, userStore, projectStore, statsStore, domainService, githubService, deploymentStore, dbJobStore, cipher, authManager, logger)
 
 	server := &http.Server{
 		Addr:              net.JoinHostPort(cfg.Host, cfg.Port),

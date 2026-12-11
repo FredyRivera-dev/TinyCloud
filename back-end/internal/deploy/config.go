@@ -634,7 +634,9 @@ func collectEnvReferences(value any, names map[string]bool) {
 
 // scanEnvReferences implements the Compose forms ${VAR}, ${VAR:-default},
 // ${VAR:?message}, ${VAR:+alternate}, bare $VAR and nested references. A
-// doubled $$ is an escaped dollar and never starts a reference.
+// doubled $$ is an escaped dollar and never starts a reference. Variables with
+// a default or alternate branch are not requirements; error branches and bare
+// references are.
 func scanEnvReferences(value string, names map[string]bool) {
 	for index := 0; index < len(value); index++ {
 		if value[index] != '$' {
@@ -654,7 +656,7 @@ func scanEnvReferences(value string, names map[string]bool) {
 			for nameEnd < len(inner) && envNameChar(inner[nameEnd], nameEnd == 0) {
 				nameEnd++
 			}
-			if nameEnd > 0 {
+			if nameEnd > 0 && envReferenceRequired(inner[nameEnd:]) {
 				names[inner[:nameEnd]] = true
 			}
 			if argument := envReferenceArgument(inner[nameEnd:]); argument != "" {
@@ -672,6 +674,17 @@ func scanEnvReferences(value string, names map[string]bool) {
 		}
 		index = end - 1
 	}
+}
+
+// envReferenceRequired reports whether Compose needs a UI value for the
+// reference. Defaults and alternate branches resolve without one.
+func envReferenceRequired(suffix string) bool {
+	for _, operator := range []string{":-", "-", ":+", "+"} {
+		if strings.HasPrefix(suffix, operator) {
+			return false
+		}
+	}
+	return true
 }
 
 func matchingBrace(value string, open int) int {

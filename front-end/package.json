@@ -10,8 +10,12 @@
   },
   "dependencies": {
     "@base-ui/react": "^1.8.0",
+    "@codemirror/lang-sql": "^6.10.0",
+    "@dagrejs/dagre": "^3.1.4",
     "@dicebear/core": "^11.2.0",
     "@dicebear/styles": "^11.2.0",
+    "@uiw/react-codemirror": "^4.25.14",
+    "@xyflow/react": "^13.1.0",
     "boring-avatars": "^2.0.4",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",

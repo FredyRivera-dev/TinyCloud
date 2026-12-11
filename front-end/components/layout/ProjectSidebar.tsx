@@ -3,12 +3,25 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ArrowLeft, Cube, GraphUp, Lock, Settings, Terminal, ViewGrid } from "iconoir-react";
+import {
+  ArrowLeft,
+  Code,
+  Cube,
+  GraphUp,
+  Lock,
+  Network,
+  Settings,
+  Table,
+  Terminal,
+  ViewGrid,
+} from "iconoir-react";
+import type { DatabaseInfo } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 type Props = {
   projectId: string;
   projectName: string;
+  database?: DatabaseInfo | null;
 };
 
 const ITEMS = [
@@ -16,17 +29,47 @@ const ITEMS = [
   { href: "/analytics", label: "Analytics", icon: GraphUp },
   { href: "/deployments", label: "Deployments", icon: Cube },
   { href: "/logs", label: "Logs", icon: Terminal },
+] as const;
+
+const DATABASE_ITEMS = [
+  { href: "/database/schema", label: "Schema", icon: Network },
+  { href: "/database/sql", label: "SQL Editor", icon: Code },
+  { href: "/database/tables", label: "Tables", icon: Table },
+] as const;
+
+const TAIL_ITEMS = [
   { href: "/environment-variables", label: "Environment variables", icon: Lock },
   { href: "/settings", label: "Settings", icon: Settings },
 ] as const;
 
-export function ProjectSidebar({ projectId, projectName }: Props) {
+export function ProjectSidebar({ projectId, projectName, database }: Props) {
   const pathname = usePathname();
   const base = `/projects/${projectId}`;
 
   function isActive(href: string) {
     if (href === "") return pathname === base;
     return pathname === `${base}${href}` || pathname.startsWith(`${base}${href}/`);
+  }
+
+  function renderItem({ href, label, icon: Icon }: { href: string; label: string; icon: React.ComponentType<{ className?: string }> }) {
+    return (
+      <Link
+        key={label}
+        href={`${base}${href}`}
+        aria-current={isActive(href) ? "page" : undefined}
+        className={cn(
+          "flex items-center gap-3 rounded-md px-2.5 py-2 text-sm",
+          isActive(href)
+            ? "bg-muted font-medium text-foreground"
+            : "text-muted-foreground hover:bg-muted hover:text-foreground",
+        )}
+      >
+        <Icon className="h-[18px] w-[18px] shrink-0" />
+        <span className="whitespace-nowrap opacity-0 group-hover/sidebar:opacity-100 transition-opacity duration-150 overflow-hidden">
+          {label}
+        </span>
+      </Link>
+    );
   }
 
   return (
@@ -47,30 +90,25 @@ export function ProjectSidebar({ projectId, projectName }: Props) {
           </span>
         </Link>
 
-        <div className="my-1 h-px bg-border opacity-0 group-hover/sidebar:opacity-100 transition-opacity" />
-
-        <div className="mb-1 truncate px-2 text-xs font-medium text-muted-foreground opacity-0 group-hover/sidebar:opacity-100 transition-opacity whitespace-nowrap overflow-hidden">
+        <div className="mb-1.5 mt-3 truncate px-2.5 text-sm font-semibold tracking-tight text-foreground/90 opacity-0 group-hover/sidebar:opacity-100 transition-opacity whitespace-nowrap overflow-hidden">
           {projectName}
         </div>
 
-        {ITEMS.map(({ href, label, icon: Icon }) => (
-          <Link
-            key={label}
-            href={`${base}${href}`}
-            aria-current={isActive(href) ? "page" : undefined}
-            className={cn(
-              "flex items-center gap-3 rounded-md px-2.5 py-2 text-sm",
-              isActive(href)
-                ? "bg-muted font-medium text-foreground"
-                : "text-muted-foreground hover:bg-muted hover:text-foreground",
-            )}
-          >
-            <Icon className="h-[18px] w-[18px] shrink-0" />
-            <span className="whitespace-nowrap opacity-0 group-hover/sidebar:opacity-100 transition-opacity duration-150 overflow-hidden">
-              {label}
-            </span>
-          </Link>
-        ))}
+        {ITEMS.map(renderItem)}
+
+        {database?.available && (
+          <>
+            <div className="mb-1.5 mt-4 truncate px-2.5 text-[11px] font-semibold tracking-wider text-foreground/70 uppercase opacity-0 group-hover/sidebar:opacity-100 transition-opacity whitespace-nowrap overflow-hidden">
+              Database
+            </div>
+            {DATABASE_ITEMS.map(renderItem)}
+          </>
+        )}
+
+        <div className="mb-1.5 mt-4 truncate px-2.5 text-[11px] font-semibold tracking-wider text-foreground/70 uppercase opacity-0 group-hover/sidebar:opacity-100 transition-opacity whitespace-nowrap overflow-hidden">
+          Configuration
+        </div>
+        {TAIL_ITEMS.map(renderItem)}
       </nav>
     </aside>
   );

@@ -204,6 +204,28 @@ func TestNormalizeRejectsDatabasePortsAndFixedContainerName(t *testing.T) {
 	}
 }
 
+func TestNormalizeAllowsDatabaseExpose(t *testing.T) {
+	root := t.TempDir()
+	cfg := mustConfig(t, validConfig)
+	resolved := &ResolvedCompose{
+		ComposePath: filepath.Join(root, "docker-compose.yml"),
+		Model: map[string]any{
+			"services": map[string]any{
+				"web": map[string]any{"image": "nginx"},
+				"db":  map[string]any{"image": "postgres:17", "expose": []any{"5432"}},
+			},
+		},
+	}
+	normalized, err := Normalize(context.Background(), root, "project-id", "demo", "deployment-id", "abc", cfg, resolved, nil)
+	if err != nil {
+		t.Fatalf("database expose must be allowed: %v", err)
+	}
+	db := normalized.Model["services"].(map[string]any)["db"].(map[string]any)
+	if _, exists := db["expose"]; exists {
+		t.Fatal("compose expose was not removed from the normalized model")
+	}
+}
+
 func TestRequiredEnvNamesDiscoversValuesWithoutReadingThem(t *testing.T) {
 	root := t.TempDir()
 	compose := filepath.Join(root, "docker-compose.yml")

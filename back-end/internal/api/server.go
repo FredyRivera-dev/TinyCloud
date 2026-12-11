@@ -8,6 +8,7 @@ import (
 
 	"tinycloud/backend/internal/auth"
 	"tinycloud/backend/internal/config"
+	"tinycloud/backend/internal/dbstudio"
 	"tinycloud/backend/internal/deployments"
 	"tinycloud/backend/internal/domains"
 	"tinycloud/backend/internal/github"
@@ -26,6 +27,7 @@ type Server struct {
 	domains     *domains.Service
 	github      *github.Service
 	deployments *deployments.Store
+	dbJobs      *dbstudio.Store
 	cipher      *secrets.Cipher
 	auth        *auth.Manager
 	logger      *slog.Logger
@@ -41,6 +43,7 @@ func New(
 	domainService *domains.Service,
 	githubService *github.Service,
 	deploymentStore *deployments.Store,
+	dbJobStore *dbstudio.Store,
 	cipher *secrets.Cipher,
 	authManager *auth.Manager,
 	logger *slog.Logger,
@@ -54,6 +57,7 @@ func New(
 		domains:     domainService,
 		github:      githubService,
 		deployments: deploymentStore,
+		dbJobs:      dbJobStore,
 		cipher:      cipher,
 		auth:        authManager,
 		logger:      logger,
@@ -136,6 +140,19 @@ func (s *Server) routes() {
 	mux.Handle("GET /projects/{id}/requests", s.requireAuth(http.HandlerFunc(s.handleProjectRequests)))
 	mux.Handle("GET /projects/{id}/logs", s.requireAuth(http.HandlerFunc(s.handleProjectLogs)))
 	mux.Handle("GET /projects/{id}/logs/stream", s.requireAuth(http.HandlerFunc(s.handleProjectLogStream)))
+
+	mux.Handle("GET /projects/{id}/database", s.requireAuth(http.HandlerFunc(s.handleProjectDatabase)))
+	mux.Handle("GET /projects/{id}/database/schema", s.requireAuth(http.HandlerFunc(s.handleDatabaseSchema)))
+	mux.Handle("POST /projects/{id}/database/query", s.requireAuth(http.HandlerFunc(s.handleDatabaseQuery)))
+	mux.Handle("GET /projects/{id}/database/jobs/{jobId}", s.requireAuth(http.HandlerFunc(s.handleDatabaseJob)))
+	mux.Handle("GET /projects/{id}/database/tables/{schema}/{table}/rows", s.requireAuth(http.HandlerFunc(s.handleDatabaseRows)))
+	mux.Handle("POST /projects/{id}/database/tables/{schema}/{table}/rows", s.requireAuth(http.HandlerFunc(s.handleDatabaseInsertRow)))
+	mux.Handle("PATCH /projects/{id}/database/tables/{schema}/{table}/rows", s.requireAuth(http.HandlerFunc(s.handleDatabaseUpdateRow)))
+	mux.Handle("DELETE /projects/{id}/database/tables/{schema}/{table}/rows", s.requireAuth(http.HandlerFunc(s.handleDatabaseDeleteRow)))
+	mux.Handle("GET /projects/{id}/database/saved-queries", s.requireAuth(http.HandlerFunc(s.handleListSavedQueries)))
+	mux.Handle("POST /projects/{id}/database/saved-queries", s.requireAuth(http.HandlerFunc(s.handleCreateSavedQuery)))
+	mux.Handle("PATCH /projects/{id}/database/saved-queries/{queryId}", s.requireAuth(http.HandlerFunc(s.handleUpdateSavedQuery)))
+	mux.Handle("DELETE /projects/{id}/database/saved-queries/{queryId}", s.requireAuth(http.HandlerFunc(s.handleDeleteSavedQuery)))
 	mux.Handle("GET /deployments", s.requireAuth(http.HandlerFunc(s.handleListAllDeployments)))
 	mux.Handle("GET /deployments/{id}/instances", s.requireAuth(http.HandlerFunc(s.handleDeploymentInstances)))
 	mux.Handle("POST /projects/{id}/pause", s.requireAuth(http.HandlerFunc(s.handlePauseProject)))

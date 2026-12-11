@@ -23,6 +23,11 @@ export function useProject(): ProjectContextValue {
   return value;
 }
 
+/** Like useProject, but safe in shared chrome that also renders outside a project. */
+export function useOptionalProject(): ProjectContextValue | null {
+  return useContext(ProjectContext);
+}
+
 /** For pages rendered inside the project layout, which only mounts them once the overview is loaded. */
 export function useLoadedProject(): ProjectContextValue & { overview: ProjectOverview } {
   const value = useProject();

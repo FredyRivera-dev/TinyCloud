@@ -17,6 +17,13 @@ type StreamCommandRunner interface {
 	RunStream(ctx context.Context, dir, name string, onLine func(string), args ...string) error
 }
 
+// InputCommandRunner is implemented by runners that can feed stdin to the
+// command. The database studio uses it to send SQL to psql inside a project
+// container without writing temporary files.
+type InputCommandRunner interface {
+	RunInput(ctx context.Context, input []byte, dir, name string, args ...string) ([]byte, error)
+}
+
 // ExecRunner runs an external command. Env replaces the inherited environment
 // when it is non-nil, which lets the deployer keep platform secrets out of
 // Compose subprocesses.
@@ -27,6 +34,26 @@ type ExecRunner struct {
 func (r ExecRunner) Run(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	r.configure(cmd, dir)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		message := strings.TrimSpace(stderr.String())
+		if len(message) > 4000 {
+			message = message[:4000]
+		}
+		if message == "" {
+			message = err.Error()
+		}
+		return stdout.Bytes(), fmt.Errorf("%s failed: %s", name, message)
+	}
+	return stdout.Bytes(), nil
+}
+
+func (r ExecRunner) RunInput(ctx context.Context, input []byte, dir, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	r.configure(cmd, dir)
+	cmd.Stdin = bytes.NewReader(input)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

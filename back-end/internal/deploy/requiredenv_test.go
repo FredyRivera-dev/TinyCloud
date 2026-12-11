@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestRequiredEnvNamesOnlyIncludesReferencesAndPassThrough(t *testing.T) {
+func TestRequiredEnvNamesOnlyIncludesRequiredReferencesAndEnvFileNames(t *testing.T) {
 	root := t.TempDir()
 	composePath := filepath.Join(root, "compose.yml")
 	if err := os.WriteFile(filepath.Join(root, "web.env"), []byte("EXTRA=repository-value\n"), 0o600); err != nil {
@@ -24,6 +24,10 @@ services:
       FROM_REF: ${SECRET:-fallback}
       ESCAPED: "pa$$word"
       NESTED: ${OUTER:-${INNER}}
+      REQUIRED_ERROR: ${MISSING:?define it}
+      REQUIRED_QUESTION: ${QUESTION?define it}
+      OPTIONAL_PLUS: ${PLUS:+alternate}
+      OPTIONAL_DASH: ${DASH-default}
     env_file:
       - web.env
   worker:
@@ -36,7 +40,7 @@ services:
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"BARE", "EXTRA", "INNER", "LIST_BARE", "OUTER", "SECRET"}
+	want := []string{"BARE", "EXTRA", "INNER", "LIST_BARE", "MISSING", "QUESTION"}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("required names = %v, want %v", names, want)
 	}

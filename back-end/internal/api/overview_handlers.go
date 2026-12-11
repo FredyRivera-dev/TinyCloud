@@ -114,7 +114,7 @@ type resourceUsage struct {
 // handleProjectOverview returns everything the project overview page shows in
 // one call: state, repository, domains, instances and pending work.
 func (s *Server) handleProjectOverview(w http.ResponseWriter, r *http.Request) {
-	project, _, ok := s.loadProjectAccess(w, r)
+	project, user, ok := s.loadProjectAccess(w, r)
 	if !ok {
 		return
 	}
@@ -197,6 +197,7 @@ func (s *Server) handleProjectOverview(w http.ResponseWriter, r *http.Request) {
 		"last_deployment":    summary.LastDeployment,
 		"command":            command,
 		"env":                map[string]any{"count": envCount, "pending_redeploy": pending},
+		"database":           s.databaseInfo(ctx, project, user),
 		"deployer_online":    online,
 	})
 }

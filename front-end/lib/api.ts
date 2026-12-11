@@ -1310,8 +1310,279 @@ export type ProjectOverview = {
   last_deployment: DeploymentBrief | null;
   command: RuntimeCommand | null;
   env: { count: number; pending_redeploy: boolean };
+  database: DatabaseInfo;
   deployer_online: boolean;
 };
+
+// --- Database Studio ---
+
+export type DatabaseService = {
+  name: string;
+  engine: "postgres";
+  state: string;
+  running: boolean;
+};
+
+export type DatabaseInfo = {
+  available: boolean;
+  paused: boolean;
+  can_write: boolean;
+  services: DatabaseService[];
+};
+
+export type DatabaseColumn = {
+  name: string;
+  type: string;
+  nullable: boolean;
+  default: string | null;
+  identity: boolean;
+  primary: boolean;
+  unique: boolean;
+};
+
+export type DatabaseTable = {
+  schema: string;
+  name: string;
+  kind: "table" | "partitioned_table";
+  comment: string;
+  columns: DatabaseColumn[];
+};
+
+export type DatabaseRelationship = {
+  name: string;
+  source_schema: string;
+  source_table: string;
+  source_column: string;
+  target_schema: string;
+  target_table: string;
+  target_column: string;
+};
+
+export type DatabaseSchema = {
+  schemas: string[];
+  tables: DatabaseTable[];
+  relationships: DatabaseRelationship[];
+};
+
+export type DatabaseQueryResult = {
+  columns: string[];
+  rows: (string | null)[][];
+  row_count: number;
+  command?: string;
+  truncated?: boolean;
+  duration_ms?: number;
+};
+
+export type DatabaseJobStatus = "queued" | "running" | "succeeded" | "failed";
+
+export type DatabaseJob<T = unknown> = {
+  id: string;
+  project_id: string;
+  service: string;
+  kind: "json" | "sql";
+  status: DatabaseJobStatus;
+  attempts: number;
+  error?: string;
+  result?: T;
+  duration_ms: number;
+  created_at: string;
+  started_at?: string;
+  finished_at?: string;
+};
+
+export type SavedDatabaseQuery = {
+  id: string;
+  project_id: string;
+  name: string;
+  sql: string;
+  created_by?: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type TableRow = Record<string, unknown>;
+
+function databaseQuery(service?: string): string {
+  return service ? `?service=${encodeURIComponent(service)}` : "";
+}
+
+export async function getDatabaseInfo(projectId: string): Promise<DatabaseInfo> {
+  return apiFetch<DatabaseInfo>(
+    `/projects/${projectId}/database`,
+    { headers: authHeaders() },
+    "Failed to load database info",
+  );
+}
+
+export async function getDatabaseSchema(projectId: string, service?: string): Promise<DatabaseJob<DatabaseSchema>> {
+  return apiFetch<DatabaseJob<DatabaseSchema>>(
+    `/projects/${projectId}/database/schema${databaseQuery(service)}`,
+    { headers: authHeaders() },
+    "Failed to load the database schema",
+  );
+}
+
+export async function runDatabaseQuery(
+  projectId: string,
+  sql: string,
+  service?: string,
+): Promise<DatabaseJob<DatabaseQueryResult>> {
+  return apiFetch<DatabaseJob<DatabaseQueryResult>>(
+    `/projects/${projectId}/database/query`,
+    {
+      method: "POST",
+      headers: authHeaders(true),
+      body: JSON.stringify({ sql, service }),
+    },
+    "Failed to run the query",
+  );
+}
+
+export async function getDatabaseJob<T = unknown>(
+  projectId: string,
+  jobId: string,
+): Promise<DatabaseJob<T>> {
+  return apiFetch<DatabaseJob<T>>(
+    `/projects/${projectId}/database/jobs/${jobId}`,
+    { headers: authHeaders() },
+    "Failed to load the query result",
+  );
+}
+
+export type DatabaseRowsParams = {
+  service?: string;
+  order?: string;
+  direction?: "asc" | "desc";
+  column?: string;
+  value?: string;
+  limit?: number;
+  offset?: number;
+};
+
+export async function getDatabaseRows(
+  projectId: string,
+  schema: string,
+  table: string,
+  params: DatabaseRowsParams = {},
+): Promise<DatabaseJob<TableRow[]>> {
+  const query = new URLSearchParams();
+  if (params.service) query.set("service", params.service);
+  if (params.order) query.set("order", params.order);
+  if (params.direction) query.set("direction", params.direction);
+  if (params.column) query.set("column", params.column);
+  if (params.value) query.set("value", params.value);
+  query.set("limit", String(params.limit ?? 100));
+  query.set("offset", String(params.offset ?? 0));
+  return apiFetch<DatabaseJob<TableRow[]>>(
+    `/projects/${projectId}/database/tables/${encodeURIComponent(schema)}/${encodeURIComponent(table)}/rows?${query.toString()}`,
+    { headers: authHeaders() },
+    "Failed to load table rows",
+  );
+}
+
+export async function insertDatabaseRow(
+  projectId: string,
+  schema: string,
+  table: string,
+  values: Record<string, unknown>,
+  service?: string,
+): Promise<DatabaseJob<TableRow[]>> {
+  return apiFetch<DatabaseJob<TableRow[]>>(
+    `/projects/${projectId}/database/tables/${encodeURIComponent(schema)}/${encodeURIComponent(table)}/rows`,
+    {
+      method: "POST",
+      headers: authHeaders(true),
+      body: JSON.stringify({ service, values }),
+    },
+    "Failed to insert the row",
+  );
+}
+
+export async function updateDatabaseRow(
+  projectId: string,
+  schema: string,
+  table: string,
+  values: Record<string, unknown>,
+  where: Record<string, unknown>,
+  service?: string,
+): Promise<DatabaseJob<TableRow[]>> {
+  return apiFetch<DatabaseJob<TableRow[]>>(
+    `/projects/${projectId}/database/tables/${encodeURIComponent(schema)}/${encodeURIComponent(table)}/rows`,
+    {
+      method: "PATCH",
+      headers: authHeaders(true),
+      body: JSON.stringify({ service, values, where }),
+    },
+    "Failed to update the row",
+  );
+}
+
+export async function deleteDatabaseRow(
+  projectId: string,
+  schema: string,
+  table: string,
+  where: Record<string, unknown>,
+  service?: string,
+): Promise<DatabaseJob<TableRow[]>> {
+  return apiFetch<DatabaseJob<TableRow[]>>(
+    `/projects/${projectId}/database/tables/${encodeURIComponent(schema)}/${encodeURIComponent(table)}/rows`,
+    {
+      method: "DELETE",
+      headers: authHeaders(true),
+      body: JSON.stringify({ service, where }),
+    },
+    "Failed to delete the row",
+  );
+}
+
+export async function listSavedDatabaseQueries(projectId: string): Promise<SavedDatabaseQuery[]> {
+  return apiFetch<SavedDatabaseQuery[]>(
+    `/projects/${projectId}/database/saved-queries`,
+    { headers: authHeaders() },
+    "Failed to load saved queries",
+  );
+}
+
+export async function createSavedDatabaseQuery(
+  projectId: string,
+  name: string,
+  sql: string,
+): Promise<SavedDatabaseQuery> {
+  return apiFetch<SavedDatabaseQuery>(
+    `/projects/${projectId}/database/saved-queries`,
+    {
+      method: "POST",
+      headers: authHeaders(true),
+      body: JSON.stringify({ name, sql }),
+    },
+    "Failed to save the query",
+  );
+}
+
+export async function updateSavedDatabaseQuery(
+  projectId: string,
+  queryId: string,
+  name: string,
+  sql: string,
+): Promise<SavedDatabaseQuery> {
+  return apiFetch<SavedDatabaseQuery>(
+    `/projects/${projectId}/database/saved-queries/${queryId}`,
+    {
+      method: "PATCH",
+      headers: authHeaders(true),
+      body: JSON.stringify({ name, sql }),
+    },
+    "Failed to update the saved query",
+  );
+}
+
+export async function deleteSavedDatabaseQuery(projectId: string, queryId: string): Promise<void> {
+  return apiFetch<void>(
+    `/projects/${projectId}/database/saved-queries/${queryId}`,
+    { method: "DELETE", headers: authHeaders() },
+    "Failed to delete the saved query",
+  );
+}
 
 export type ProjectVolumeSample = {
   sampled_at: string;

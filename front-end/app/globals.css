@@ -126,22 +126,34 @@
   }
 }
 
+/* Overlay-style scrollbars: thumbs stay invisible at rest and appear only
+   while their element is actively scrolling (ScrollBarAutoHide toggles
+   .scrolling-active and removes it after an idle delay). A :hover rule must
+   not be used here: the root element is always hovered while the pointer is
+   anywhere on the page, which would keep the page scrollbar visible forever. */
 ::-webkit-scrollbar {
   width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #000;
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #8b5cf6;
+  background: transparent;
   border-radius: 999px;
 }
-::-webkit-scrollbar-thumb:hover {
+.scrolling-active::-webkit-scrollbar-thumb {
+  background: #8b5cf6;
+}
+.scrolling-active::-webkit-scrollbar-thumb:hover {
   background: #7c3aed;
 }
 * {
   scrollbar-width: thin;
-  scrollbar-color: #8b5cf6 #000;
+  scrollbar-color: transparent transparent;
+}
+.scrolling-active {
+  scrollbar-color: #8b5cf6 transparent;
 }
 
 .diagonal-stripes {
@@ -219,4 +231,55 @@
 .my-notebook [class*="output"] {
   scrollbar-width: thin;
   scrollbar-color: #3a3a3a transparent;
+}
+
+/* Database Studio: force CodeMirror and React Flow chrome onto the black
+   workspace instead of their slate/gray defaults. */
+.database-editor .cm-editor,
+.database-editor .cm-gutters,
+.database-editor .cm-scroller {
+  background-color: #000;
+}
+
+.database-editor .cm-gutters {
+  border-right: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+/* React Flow paints its own #141414 pane background unless this variable is
+   set, which would cover the black container. Force the grid onto #000. */
+.database-flow .react-flow {
+  --xy-background-color: #000000;
+}
+
+.database-flow .react-flow__controls {
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: none;
+}
+
+.database-flow .react-flow__controls-button {
+  background-color: #0a0a0a;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  fill: #a1a1aa;
+}
+
+.database-flow .react-flow__controls-button:hover {
+  background-color: #171717;
+}
+
+.database-flow .react-flow__minimap {
+  background-color: #0a0a0a;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.database-flow .react-flow__attribution {
+  background: transparent;
+  color: #525252;
+}
+
+.database-flow .react-flow__attribution a {
+  color: #525252;
 }

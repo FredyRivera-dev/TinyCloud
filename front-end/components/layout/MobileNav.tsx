@@ -4,8 +4,9 @@ import { useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuthStore } from "@/lib/auth-store";
+import { useOptionalProject } from "@/components/projects/ProjectProvider";
 import { cn } from "@/lib/utils";
-import { GraphUp, Cloud, Globe, Group, ArrowLeft, ViewGrid, User, Cube, Lock, Settings, Terminal } from "iconoir-react";
+import { GraphUp, Cloud, Globe, Group, ArrowLeft, ViewGrid, User, Cube, Lock, Settings, Terminal, Network, Code, Table } from "iconoir-react";
 import { IoLogoGithub } from "react-icons/io";
 
 function linkClass(active: boolean) {
@@ -29,6 +30,8 @@ export function MobileNav({ open, onNavigate }: { open: boolean; onNavigate: () 
   const segments = pathname.split("/");
   const projectId = segments[1] === "projects" && segments[2] ? segments[2] : null;
   const sub = projectId ? segments[3] ?? "" : "";
+  const databaseSection = projectId && sub === "database" ? segments[4] ?? "" : "";
+  const database = useOptionalProject()?.overview?.database;
 
   return (
     <div
@@ -61,6 +64,34 @@ export function MobileNav({ open, onNavigate }: { open: boolean; onNavigate: () 
                 <Terminal className="h-4 w-4" />
                 Logs
               </Link>
+              {database?.available && (
+                <>
+                  <div className="mt-2 px-3 pb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                    Database
+                  </div>
+                  <Link
+                    href={`/projects/${projectId}/database/schema`}
+                    className={linkClass(databaseSection === "schema")}
+                  >
+                    <Network className="h-4 w-4" />
+                    Schema Visualizer
+                  </Link>
+                  <Link
+                    href={`/projects/${projectId}/database/sql`}
+                    className={linkClass(databaseSection === "sql")}
+                  >
+                    <Code className="h-4 w-4" />
+                    SQL Editor
+                  </Link>
+                  <Link
+                    href={`/projects/${projectId}/database/tables`}
+                    className={linkClass(databaseSection === "tables")}
+                  >
+                    <Table className="h-4 w-4" />
+                    Table Editor
+                  </Link>
+                </>
+              )}
               <Link
                 href={`/projects/${projectId}/environment-variables`}
                 className={linkClass(sub === "environment-variables")}

@@ -331,10 +331,11 @@ func normalizeService(root, realRoot, projectSlug, commitSHA, name string, servi
 		}
 		delete(service, "ports")
 	}
+	// Compose `expose` only documents container ports inside the project
+	// network; it never publishes them on the host. Databases can use it, so
+	// the normalized model simply drops it. Host publishing is `ports`, which
+	// is still rejected for databases above.
 	if _, exists := service["expose"]; exists {
-		if managed && configured.Type == "database" {
-			return fmt.Errorf("database service %s must not expose ports", name)
-		}
 		delete(service, "expose")
 	}
 
