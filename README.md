@@ -8,7 +8,37 @@ Push to GitHub. TinyCloud builds your stack, routes it to a domain, and keeps it
 
 </div>
 
-> **Status:** TinyCloud is in active development. There is no general installer yet; the supported setup is the development stack described below.
+## 📦 Install TinyCloud
+
+**Full server in one command (Linux with Docker):**
+
+```bash
+curl -fsSL https://installer.tinycloudapp.online/installer/full?v=main | bash
+```
+
+That downloads TinyCloud, generates the instance secrets, and starts the production stack. Re-running the installer updates the source tree while preserving the `.env` and Docker volumes. Ports bind to loopback only.
+
+Until the first GitHub release is published, `?v=main` is required; after that, omit it to install the latest release. See [`install/README.md`](install/README.md) for every option, version rule and security note.
+
+**CLI only (Node.js 20+), for developing apps:**
+
+```bash
+curl -fsSL https://installer.tinycloudapp.online/installer/cli?v=main | bash
+```
+
+This installs the `tinycloud` command for generating and validating `tinycloud.json` in user projects. It does not start a server.
+
+Once TinyCloud is installed on a host, the same binary manages that local installation. This namespace is Docker Compose only: it never calls the API, needs no login, and does not manage user projects or deployments.
+
+```bash
+tinycloud server install
+tinycloud server start
+tinycloud server stop
+tinycloud server restart
+tinycloud server status
+tinycloud server logs
+tinycloud server update
+```
 
 ## 🧭 What TinyCloud is
 
@@ -37,58 +67,6 @@ It is intentionally not:
 - **Host & container stats**: CPU, memory, disk and uptime for the host, plus container history per project.
 - **TinyCloud CLI**: Generate, validate, inspect and diff `tinycloud.json` before deploying, and manage a local server installation with `tinycloud server ...`.
 - **Self-hosted**: Postgres, a Go API, a Next.js UI and a deployer that is the only component with Docker access.
-
-## 📦 Installation
-
-There are two installers, because a server operator and an app developer
-need different things on different machines. See
-[`install/README.md`](install/README.md) for options, version selection,
-release assets and the installer Worker.
-
-**Full server (Linux with Docker):**
-
-```bash
-curl -fsSL https://installer.tinycloudapp.online/installer/full | bash
-```
-
-The full installer downloads the selected release, generates the instance
-secrets into a `600` `.env`, and starts the production stack from
-`docker/docker.prod.full.yml`. Ports bind to loopback only. Re-running it
-updates the source tree and preserves the `.env` and Docker volumes.
-
-**CLI only (Node.js 20+):**
-
-```bash
-curl -fsSL https://installer.tinycloudapp.online/installer/cli | bash
-```
-
-This installs the `tinycloud` command for generating and validating
-`tinycloud.json` in user projects. It does not start a server.
-
-Once TinyCloud is installed on a host, the same binary manages that local
-installation. This namespace is Docker Compose only: it never calls the
-API, needs no login, and does not manage user projects or deployments.
-
-```bash
-tinycloud server install
-tinycloud server start
-tinycloud server stop
-tinycloud server restart
-tinycloud server status
-tinycloud server logs
-tinycloud server update
-```
-
-The installer Worker is live at `installer.tinycloudapp.online` for the
-`main` branch scripts. Until the first GitHub release is published, append
-`?v=main` to the canonical commands above; `latest` and pinned versions
-return `404` by design because no release assets exist yet. The raw scripts
-in [`install/`](install/) also work directly from GitHub:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/FredyRivera-dev/tinycloud/main/install/full.sh | bash
-curl -fsSL https://raw.githubusercontent.com/FredyRivera-dev/tinycloud/main/install/cli.sh | bash
-```
 
 ## 🛠️ Development mode
 
