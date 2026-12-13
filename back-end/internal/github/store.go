@@ -406,6 +406,11 @@ func (s *Store) UpsertRepoCache(ctx context.Context, c RepoCache) error {
 	return err
 }
 
+func (s *Store) DeleteRepoCacheByRepo(ctx context.Context, repoID int64) error {
+	_, err := s.db.Exec(ctx, `DELETE FROM github_repo_cache WHERE github_repo_id = $1`, repoID)
+	return err
+}
+
 func (s *Store) DeleteRepoCacheExcept(ctx context.Context, installationID int64, repoIDs []int64) error {
 	if len(repoIDs) == 0 {
 		_, err := s.db.Exec(ctx, `DELETE FROM github_repo_cache WHERE installation_id = $1`, installationID)

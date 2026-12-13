@@ -22,7 +22,11 @@ import (
 
 const (
 	configFreshFor = 15 * time.Minute
-	stateTTL       = 10 * time.Minute
+	// Repos without a config are rechecked sooner. A commit that adds
+	// tinycloud.json should show up without waiting for the full TTL when the
+	// push webhook did not invalidate the cached row.
+	configMissingFreshFor = time.Minute
+	stateTTL              = 10 * time.Minute
 )
 
 var repoPartRegex = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
@@ -410,7 +414,7 @@ func (s *Service) ListRepos(ctx context.Context, userID string, installationID i
 	stale := make([]Repo, 0)
 	for _, r := range repos {
 		c, ok := cacheByID[r.RepoID]
-		if !ok || time.Since(c.CheckedAt) >= configFreshFor {
+		if !ok || repoCacheStale(c, time.Now()) {
 			stale = append(stale, r)
 		}
 	}
@@ -465,6 +469,17 @@ func (s *Service) ListRepos(ctx context.Context, userID string, installationID i
 		}
 	}
 	return s.store.EligibleRepos(ctx, installationID, time.Now().Add(-configFreshFor))
+}
+
+// repoCacheStale reports whether a cached config check must be repeated.
+// Entries with a usable config keep the long TTL; missing or unusable configs
+// are rechecked sooner so a newly added tinycloud.json appears quickly.
+func repoCacheStale(c RepoCache, now time.Time) bool {
+	freshFor := configFreshFor
+	if !c.HasJSON || len(c.Config) == 0 {
+		freshFor = configMissingFreshFor
+	}
+	return now.Sub(c.CheckedAt) >= freshFor
 }
 
 func (s *Service) ListBranches(ctx context.Context, userID string, installationID int64, owner, repo string) ([]Branch, error) {
@@ -735,6 +750,34 @@ type webhookPayload struct {
 	Repository          *repoRef             `json:"repository"`
 	Ref                 string               `json:"ref"`
 	After               string               `json:"after"`
+	HeadCommit          *hookCommit          `json:"head_commit"`
+	Commits             []hookCommit         `json:"commits"`
+}
+
+type hookCommit struct {
+	Added    []string `json:"added"`
+	Modified []string `json:"modified"`
+	Removed  []string `json:"removed"`
+}
+
+// touchesConfigFile reports whether any commit in a push payload added,
+// modified or removed the root tinycloud.json.
+func (p webhookPayload) touchesConfigFile() bool {
+	commits := make([]hookCommit, 0, len(p.Commits)+1)
+	commits = append(commits, p.Commits...)
+	if p.HeadCommit != nil {
+		commits = append(commits, *p.HeadCommit)
+	}
+	for _, commit := range commits {
+		for _, files := range [][]string{commit.Added, commit.Modified, commit.Removed} {
+			for _, file := range files {
+				if file == "tinycloud.json" {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 type repoRef struct {
@@ -851,7 +894,10 @@ func (s *Service) processWebhook(ctx context.Context, event string, payload webh
 		}
 		switch payload.Action {
 		case "renamed", "transferred":
-			return s.store.UpdateSourceRepoName(ctx, payload.Repository.ID, payload.Repository.FullName)
+			if err := s.store.UpdateSourceRepoName(ctx, payload.Repository.ID, payload.Repository.FullName); err != nil {
+				return err
+			}
+			return s.store.DeleteRepoCacheByRepo(ctx, payload.Repository.ID)
 		case "deleted":
 			if payload.Installation != nil {
 				return s.store.UpdateSourceStatus(ctx, payload.Installation.ID, "repo_removed", []int64{payload.Repository.ID})
@@ -861,7 +907,14 @@ func (s *Service) processWebhook(ctx context.Context, event string, payload webh
 	case "push":
 		if payload.Repository != nil && strings.HasPrefix(payload.Ref, "refs/heads/") {
 			branch := strings.TrimPrefix(payload.Ref, "refs/heads/")
-			return s.store.TouchSource(ctx, payload.Repository.ID, branch)
+			if err := s.store.TouchSource(ctx, payload.Repository.ID, branch); err != nil {
+				return err
+			}
+			if payload.touchesConfigFile() {
+				// Drop the cached config check so the next repository
+				// listing rechecks this repo against GitHub right away.
+				return s.store.DeleteRepoCacheByRepo(ctx, payload.Repository.ID)
+			}
 		}
 	}
 	return nil

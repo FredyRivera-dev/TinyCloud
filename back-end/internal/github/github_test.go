@@ -274,6 +274,95 @@ func TestGetRepoConfigMissingAndInvalid(t *testing.T) {
 	}
 }
 
+func TestRepoCacheStale(t *testing.T) {
+	now := time.Now()
+	config := json.RawMessage(`{"version":2}`)
+	tests := []struct {
+		name  string
+		cache RepoCache
+		want  bool
+	}{
+		{
+			name:  "usable config within long ttl",
+			cache: RepoCache{HasJSON: true, Config: config, CheckedAt: now.Add(-10 * time.Minute)},
+			want:  false,
+		},
+		{
+			name:  "usable config past long ttl",
+			cache: RepoCache{HasJSON: true, Config: config, CheckedAt: now.Add(-16 * time.Minute)},
+			want:  true,
+		},
+		{
+			name:  "missing config within short ttl",
+			cache: RepoCache{CheckedAt: now.Add(-30 * time.Second)},
+			want:  false,
+		},
+		{
+			name:  "missing config past short ttl",
+			cache: RepoCache{CheckedAt: now.Add(-2 * time.Minute)},
+			want:  true,
+		},
+		{
+			name:  "unusable config past short ttl",
+			cache: RepoCache{HasJSON: true, CheckedAt: now.Add(-2 * time.Minute)},
+			want:  true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := repoCacheStale(test.cache, now); got != test.want {
+				t.Fatalf("stale = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestWebhookPayloadTouchesConfigFile(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{
+			name: "added in a commit",
+			body: `{"commits":[{"added":["tinycloud.json"],"modified":[],"removed":[]}]}`,
+			want: true,
+		},
+		{
+			name: "removed in the head commit",
+			body: `{"head_commit":{"added":[],"modified":[],"removed":["tinycloud.json"]}}`,
+			want: true,
+		},
+		{
+			name: "modified in a commit",
+			body: `{"commits":[{"added":[],"modified":["README.md","tinycloud.json"],"removed":[]}]}`,
+			want: true,
+		},
+		{
+			name: "other files only",
+			body: `{"commits":[{"added":["main.go"],"modified":["README.md"],"removed":[]}],"head_commit":{"added":[],"modified":["go.mod"],"removed":[]}}`,
+			want: false,
+		},
+		{
+			name: "nested config path",
+			body: `{"commits":[{"added":["sub/tinycloud.json"],"modified":[],"removed":[]}]}`,
+			want: false,
+		},
+		{name: "no commits", body: `{}`, want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var payload webhookPayload
+			if err := json.Unmarshal([]byte(test.body), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if got := payload.touchesConfigFile(); got != test.want {
+				t.Fatalf("touchesConfigFile = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
 func TestCommitStatusTarget(t *testing.T) {
 	got := commitStatusTarget("https://cloud.example.com/", "project-1", "deployment-1")
 	want := "https://cloud.example.com/projects/project-1/deployments/deployment-1"
