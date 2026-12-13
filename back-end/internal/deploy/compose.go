@@ -79,13 +79,6 @@ func ResolveCompose(ctx context.Context, runner CommandRunner, root, composePath
 	if err != nil {
 		return nil, err
 	}
-	references := map[string]bool{}
-	collectEnvReferences(model, references)
-	for name := range references {
-		required = append(required, name)
-	}
-	sort.Strings(required)
-	required = uniqueStrings(required)
 	return &ResolvedCompose{Model: model, Services: services, RequiredEnv: required, ComposePath: composePath}, nil
 }
 
@@ -195,15 +188,11 @@ func Normalize(ctx context.Context, root, projectID, projectSlug, deploymentID, 
 		return nil, err
 	}
 
-	// Any remaining required variable must have a value from the TinyCloud UI.
-	references := map[string]bool{}
-	collectEnvReferences(model, references)
-	requiredNames := make([]string, 0, len(references))
-	for name := range references {
-		requiredNames = append(requiredNames, name)
-	}
-	sort.Strings(requiredNames)
-	for _, name := range requiredNames {
+	// Required names come from the raw compose file. Scanning the resolved
+	// model again can turn escaped dollars into fake references, depending on
+	// the Compose version and the resolution mode. env_file values are checked
+	// and replaced by injectEnvFileValues above.
+	for _, name := range resolved.RequiredEnv {
 		if _, ok := envValues[name]; !ok {
 			return nil, fmt.Errorf("environment variable %s is required but has no value in TinyCloud", name)
 		}
@@ -372,26 +361,29 @@ func normalizeVolumes(service map[string]any, name string) error {
 		case string:
 			parts := strings.Split(value, ":")
 			if len(parts) < 2 {
-				return fmt.Errorf("service %s has an anonymous volume; use a named volume", name)
+				return fmt.Errorf("service %s has an anonymous volume at %q; use a named volume so TinyCloud can manage its size and backup", name, value)
 			}
 			source := parts[0]
 			if !composeNamePattern.MatchString(source) || strings.HasPrefix(source, ".") || strings.HasPrefix(source, "/") || strings.HasPrefix(source, "~") {
-				return fmt.Errorf("service %s bind-mounts %q; only named volumes are allowed", name, source)
+				return fmt.Errorf("service %s bind-mounts host path %q; only named volumes and tmpfs are allowed. Use a named volume and copy the data into it", name, source)
 			}
 		case map[string]any:
 			kind, _ := value["type"].(string)
+			source, _ := value["source"].(string)
 			if kind == "tmpfs" {
 				continue
+			}
+			if kind == "bind" {
+				return fmt.Errorf("service %s bind-mounts host path %q; only named volumes and tmpfs are allowed. Use a named volume and copy the data into it", name, source)
 			}
 			if kind != "" && kind != "volume" {
 				return fmt.Errorf("service %s uses a %s mount; only named volumes and tmpfs are allowed", name, kind)
 			}
 			if _, exists := value["bind"]; exists {
-				return fmt.Errorf("service %s uses a bind mount; only named volumes are allowed", name)
+				return fmt.Errorf("service %s bind-mounts host path %q; only named volumes and tmpfs are allowed. Use a named volume and copy the data into it", name, source)
 			}
-			source, _ := value["source"].(string)
 			if source == "" || !composeNamePattern.MatchString(source) {
-				return fmt.Errorf("service %s has an anonymous or invalid volume source", name)
+				return fmt.Errorf("service %s has an anonymous or invalid volume source; use a named volume so TinyCloud can manage its size and backup", name)
 			}
 			if _, exists := value["volume"]; !exists {
 				return fmt.Errorf("service %s volume %s must be declared as a named volume", name, source)
@@ -512,8 +504,15 @@ func validateVolumes(model map[string]any, projectSlug string) error {
 		if driver, _ := volume["driver"].(string); driver != "" && driver != "local" {
 			return fmt.Errorf("compose volume %q uses unsupported driver %q", name, driver)
 		}
-		if _, exists := volume["driver_opts"]; exists {
-			return fmt.Errorf("compose volume %q sets driver_opts; host path volumes are not allowed", name)
+		if rawOpts, exists := volume["driver_opts"]; exists {
+			device := ""
+			if opts, ok := rawOpts.(map[string]any); ok {
+				device, _ = opts["device"].(string)
+			}
+			if device != "" {
+				return fmt.Errorf("compose volume %q is a host path volume disguised as a named volume: driver_opts.device is %q. Host path volumes are not allowed. Use a named volume without driver_opts and copy the existing data into it", name, device)
+			}
+			return fmt.Errorf("compose volume %q sets driver_opts, so it is a custom volume and not a TinyCloud named volume. Custom volume options and host paths are not allowed; use a named volume without driver_opts", name)
 		}
 		// Compose config expands named volumes to include a project-derived
 		// name. Drop it so the volume is scoped by the deployer's project name

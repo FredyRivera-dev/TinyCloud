@@ -48,7 +48,7 @@ The minimal file looks like this:
 
 ### `tinycloud validate [dir]`
 
-Cross-checks `tinycloud.json` with the compose file. It validates the schema, the compose path, service names, named volumes, build contexts and Dockerfiles, `env_file` entries and required environment variables. It also warns about host ports, bind mounts, anonymous volumes, fixed names or subnets, Compose profiles, `include`/`extends` that cannot be expanded, build platforms and host-level container settings.
+Cross-checks `tinycloud.json` with the compose file. It validates the schema, the compose path, service names, named volumes, build contexts and Dockerfiles, `env_file` entries and required environment variables. It rejects bind mounts, anonymous volumes, external volumes, custom volume drivers and any `driver_opts`. It warns about host ports, fixed names or subnets, Compose profiles, `include`/`extends` that cannot be expanded, build platforms and host-level container settings.
 
 | Option | Description |
 | ------ | ----------- |
@@ -122,7 +122,9 @@ Lists the environment variables the deployment needs, so they can be defined in 
 | `--format json` | Machine-readable list |
 | `--format example` | Empty `KEY=` lines for required variables that are not already provided locally |
 
-`--resolve` uses the resolved compose model, so variables from `include` and `extends` are included.
+Required names always come from the raw compose file, so escaped dollars and inline `configs.content` are read exactly as written. `--resolve` resolves services, volumes, profiles and overrides for the rest of the analysis, but it does not change the required environment names.
+
+Literal dollar signs in compose values must be written as `$$`. This includes bcrypt or argon2 password hashes in `configs.content` and `environment`. `tinycloud validate` rejects an unescaped hash instead of treating fragments such as the salt as environment variables.
 
 `--check <file>` validates a candidate env file without printing its values. The path is relative to the project directory. It reports:
 
@@ -286,7 +288,7 @@ Writing `expose` in a database service is rejected with an error that points to 
 - Services with `build:` are built with `docker compose build` before they start. The build context and Dockerfile must stay inside the repository. `tinycloud validate` checks both.
 - No host ports are used for public access. `ports:` is ignored by TinyCloud. `expose` is the only public route and it goes through the Cloudflare tunnel. Database ports are rejected because databases stay internal.
 - Environment values are defined in the TinyCloud UI, not in `tinycloud.json`. `tinycloud env` lists the names the compose file needs, including `${VAR}` references, pass-through names, `.env` and `env_file` entries.
-- Named volumes are the only persistent volumes with size and backup policy. Bind mounts and anonymous volumes are reported by `tinycloud validate`.
+- Named volumes without `driver_opts` are the only persistent volumes with size and backup policy. Bind mounts, anonymous volumes, external volumes, custom volume drivers and `driver_opts` host paths are rejected by `tinycloud validate` and by the deployer. A volume with `driver_opts` using `type: none`, `o: bind` and `device:` is a host bind mount even when it has a volume name.
 - Services that disable restart are flagged as one-shot. The deployer must check the exit code of migrations and jobs separately.
 - `tinycloud.json` does not control the GitHub trigger, the build host or the tunnel. It only describes the services and their policies.
 
@@ -387,7 +389,7 @@ Credentials must never be written in `tinycloud.json`. Define values in the Tiny
 - Database detection uses the image name. Images named `postgres`, `postgresql`, `postgis`, `pgvector`, `mysql`, `mysql-server`, `mariadb`, `mariadb-server`, `mongo`, `mongodb`, `mongodb-community-server`, `mongodb-enterprise-server`, `valkey`, `valkey-server`, `valkey-bundle`, `redis`, `redis-stack` or `redis-stack-server` are offered as `database`. Other images can be classified manually by choosing `database` and a supported engine.
 - Ingress sidecars such as `cloudflared`, `tailscale`, `traefik`, `watchtower`, `certbot`, `autoheal` and `docker-socket-proxy` default to `skip`, because TinyCloud manages ingress.
 - Resource detection reads `deploy.resources.limits.cpus`, `deploy.resources.limits.memory`, `cpus`, `mem_limit` and `storage_opt.size`. Compose cannot express the size of a named volume, so the wizard suggests a default: 10 GiB for PostgreSQL, MySQL, MariaDB and MongoDB, 1 GiB for Redis and Valkey, and 1 GiB for app volumes. Every suggested value can be changed.
-- Named volume detection requires the volume to be declared under the top-level `volumes` key and mounted with short or long syntax. Bind mounts and anonymous volumes are reported, and a shared volume is asked only once.
+- Named volume detection requires the volume to be declared under the top-level `volumes` key and mounted with short or long syntax. Bind mounts, anonymous volumes, custom volume drivers and `driver_opts` are rejected by `tinycloud validate`, and a shared volume is asked only once.
 - The wizard warns when any service publishes host ports, when a database image is classified as an app, or when an ingress sidecar is treated as an app. Database services never receive a domain.
 - The wizard does not ask for environment values. `tinycloud env` lists the names for the TinyCloud UI.
 - The generated JSON Schema cannot express the version-gated `resources` and `volumes` rules, the non-empty object rule, the duplicate-domain rule or the shared-volume rule. `tinycloud validate` covers the compose-dependent rules.

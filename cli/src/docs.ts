@@ -228,7 +228,8 @@ COMMANDS
   tinycloud env [dir]                  list variables for the TinyCloud UI
   tinycloud env [dir] --format json    machine-readable variable list
   tinycloud env [dir] --format example  empty KEY= lines for required names
-  tinycloud env [dir] --resolve        include variables from Compose includes
+  tinycloud env [dir] --resolve        resolve services and overrides; required
+                                       names still come from the raw compose file
   tinycloud env [dir] --check <file>   verify required names without printing values
   tinycloud env [dir] --check <file> --strict
                                        fail when a required value is empty

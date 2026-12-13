@@ -226,6 +226,105 @@ func TestNormalizeAllowsDatabaseExpose(t *testing.T) {
 	}
 }
 
+func TestNormalizeRejectsHostPathVolumes(t *testing.T) {
+	const webConfig = `{
+  "version": 2,
+  "compose": "docker-compose.yml",
+  "services": {
+    "web": {
+      "type": "app",
+      "expose": [{"domain": "app.example.com", "port": 3000}]
+    }
+  }
+}`
+	root := t.TempDir()
+	cfg := mustConfig(t, webConfig)
+	cases := []struct {
+		name  string
+		model map[string]any
+		want  string
+		extra string
+	}{
+		{
+			name: "driver_opts bind",
+			model: map[string]any{
+				"services": map[string]any{
+					"web": map[string]any{
+						"image":   "nginx",
+						"volumes": []any{map[string]any{"type": "volume", "source": "downloads", "target": "/downloads", "volume": map[string]any{}}},
+					},
+				},
+				"volumes": map[string]any{
+					"downloads": map[string]any{
+						"driver": "local",
+						"driver_opts": map[string]any{
+							"type":   "none",
+							"o":      "bind",
+							"device": "/home/fredy/metube-data/downloads",
+						},
+					},
+				},
+			},
+			want:  "/home/fredy/metube-data/downloads",
+			extra: "disguised as a named volume",
+		},
+		{
+			name: "long bind mount",
+			model: map[string]any{
+				"services": map[string]any{
+					"web": map[string]any{
+						"image":   "nginx",
+						"volumes": []any{map[string]any{"type": "bind", "source": "/home/fredy/metube-data/downloads", "target": "/downloads"}},
+					},
+				},
+			},
+			want: "bind-mounts host path",
+		},
+		{
+			name: "short bind mount",
+			model: map[string]any{
+				"services": map[string]any{
+					"web": map[string]any{
+						"image":   "nginx",
+						"volumes": []any{"/home/fredy/metube-data/downloads:/downloads"},
+					},
+				},
+			},
+			want: "bind-mounts host path",
+		},
+		{
+			name: "anonymous volume",
+			model: map[string]any{
+				"services": map[string]any{
+					"web": map[string]any{
+						"image":   "nginx",
+						"volumes": []any{"/downloads"},
+					},
+				},
+			},
+			want: "anonymous volume",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resolved := &ResolvedCompose{
+				ComposePath: filepath.Join(root, "docker-compose.yml"),
+				Model:       tc.model,
+			}
+			_, err := Normalize(context.Background(), root, "project-id", "demo", "deployment-id", "abc", cfg, resolved, nil)
+			if err == nil {
+				t.Fatalf("expected %s to be rejected", tc.name)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q does not contain %q", err, tc.want)
+			}
+			if tc.extra != "" && !strings.Contains(err.Error(), tc.extra) {
+				t.Fatalf("error %q does not contain %q", err, tc.extra)
+			}
+		})
+	}
+}
+
 func TestRequiredEnvNamesDiscoversValuesWithoutReadingThem(t *testing.T) {
 	root := t.TempDir()
 	compose := filepath.Join(root, "docker-compose.yml")

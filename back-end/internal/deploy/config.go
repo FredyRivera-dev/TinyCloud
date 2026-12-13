@@ -27,6 +27,8 @@ var (
 	domainPattern      = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
 	envNamePattern     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	byteSizePattern    = regexp.MustCompile(`(?i)^([0-9]+(?:\.[0-9]+)?)\s*(B|KB|MB|GB|TB|KIB|MIB|GIB|TIB)$`)
+	bcryptHashPattern  = regexp.MustCompile(`\$2[abxy]\$\d{2}\$[./A-Za-z0-9]{53}`)
+	argon2HashPattern  = regexp.MustCompile(`\$argon2(?:id|i|d)\$v=\d+\$m=\d+,t=\d+,p=\d+\$[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+`)
 )
 
 type Diagnostic struct {
@@ -544,6 +546,9 @@ func RequiredEnvNames(root, composePath string, raw []byte) ([]string, error) {
 
 	var document map[string]any
 	if err := yaml.Unmarshal(raw, &document); err == nil {
+		if err := detectUnescapedHashes(document, ""); err != nil {
+			return nil, err
+		}
 		collectEnvReferences(document, names)
 	} else {
 		// Compose would reject invalid YAML before this point; scanning the
@@ -551,52 +556,10 @@ func RequiredEnvNames(root, composePath string, raw []byte) ([]string, error) {
 		scanEnvReferences(string(raw), names)
 	}
 	if services, ok := document["services"].(map[string]any); ok {
-		for _, rawService := range services {
-			service, _ := rawService.(map[string]any)
-			if service == nil {
-				continue
-			}
-			switch envFiles := service["env_file"].(type) {
-			case string:
-				addEnvFileNames(root, composePath, envFiles, names)
-			case []any:
-				for _, item := range envFiles {
-					if name, ok := item.(string); ok {
-						addEnvFileNames(root, composePath, name, names)
-					}
-				}
-			}
-			switch environment := service["environment"].(type) {
-			case []any:
-				for _, item := range environment {
-					text, ok := item.(string)
-					if !ok {
-						continue
-					}
-					// KEY=value is a literal; only a bare KEY passes the
-					// value through from the environment.
-					if strings.Contains(text, "=") {
-						continue
-					}
-					name := strings.TrimSpace(text)
-					if envNamePattern.MatchString(name) {
-						names[name] = true
-					}
-				}
-			case map[string]any:
-				for name, value := range environment {
-					// A null value passes through from the environment. Any
-					// literal value is resolved from the Compose file, and
-					// ${VAR} references were already collected above.
-					if value != nil {
-						continue
-					}
-					if envNamePattern.MatchString(name) {
-						names[name] = true
-					}
-				}
-			}
-		}
+		collectServiceRequirements(root, composePath, services, names)
+	}
+	if err := collectExtendedRequirements(root, composePath, document, names); err != nil {
+		return nil, err
 	}
 
 	// Compose auto-loads .env from the project directory. The deployer never
@@ -613,6 +576,117 @@ func RequiredEnvNames(root, composePath string, raw []byte) ([]string, error) {
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// collectServiceRequirements adds env_file keys and pass-through environment
+// names for every service in one compose document. env_file accepts both the
+// short string form and the long {path, required} form.
+func collectServiceRequirements(root, composePath string, services map[string]any, names map[string]bool) {
+	for _, rawService := range services {
+		service, _ := rawService.(map[string]any)
+		if service == nil {
+			continue
+		}
+		switch envFiles := service["env_file"].(type) {
+		case string:
+			addEnvFileNames(root, composePath, envFiles, names)
+		case []any:
+			for _, item := range envFiles {
+				switch entry := item.(type) {
+				case string:
+					addEnvFileNames(root, composePath, entry, names)
+				case map[string]any:
+					if file, ok := entry["path"].(string); ok {
+						addEnvFileNames(root, composePath, file, names)
+					}
+				}
+			}
+		}
+		switch environment := service["environment"].(type) {
+		case []any:
+			for _, item := range environment {
+				text, ok := item.(string)
+				if !ok {
+					continue
+				}
+				// KEY=value is a literal; only a bare KEY passes the value
+				// through from the environment.
+				if strings.Contains(text, "=") {
+					continue
+				}
+				name := strings.TrimSpace(text)
+				if envNamePattern.MatchString(name) {
+					names[name] = true
+				}
+			}
+		case map[string]any:
+			for name, value := range environment {
+				// A null value passes through from the environment. Any
+				// literal value is resolved from the Compose file, and
+				// ${VAR} references were already collected above.
+				if value != nil {
+					continue
+				}
+				if envNamePattern.MatchString(name) {
+					names[name] = true
+				}
+			}
+		}
+	}
+}
+
+// collectExtendedRequirements follows extends.file references so requirements
+// inherited from another file are checked before deployment. The file must stay
+// inside the repository, matching the rest of the compose policy.
+func collectExtendedRequirements(root, composePath string, document map[string]any, names map[string]bool) error {
+	return scanExtendedCompose(root, composePath, document, names, map[string]bool{})
+}
+
+func scanExtendedCompose(root, composePath string, document map[string]any, names map[string]bool, seen map[string]bool) error {
+	services, _ := document["services"].(map[string]any)
+	for _, rawService := range services {
+		service, _ := rawService.(map[string]any)
+		if service == nil {
+			continue
+		}
+		extends, _ := service["extends"].(map[string]any)
+		file, _ := extends["file"].(string)
+		if file == "" || filepath.IsAbs(file) {
+			continue
+		}
+		candidate := filepath.Join(filepath.Dir(composePath), filepath.FromSlash(file))
+		realRoot, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			realRoot = root
+		}
+		realCandidate, err := filepath.EvalSymlinks(candidate)
+		if err != nil || !isInside(realRoot, realCandidate) {
+			continue
+		}
+		if seen[realCandidate] {
+			continue
+		}
+		seen[realCandidate] = true
+		raw, err := os.ReadFile(realCandidate)
+		if err != nil {
+			continue
+		}
+		var extended map[string]any
+		if err := yaml.Unmarshal(raw, &extended); err != nil {
+			continue
+		}
+		if err := detectUnescapedHashes(extended, ""); err != nil {
+			return fmt.Errorf("extends %s: %w", file, err)
+		}
+		collectEnvReferences(extended, names)
+		if services, ok := extended["services"].(map[string]any); ok {
+			collectServiceRequirements(root, realCandidate, services, names)
+		}
+		if err := scanExtendedCompose(root, realCandidate, extended, names, seen); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // collectEnvReferences walks decoded YAML/Compose values. Parsing first avoids
@@ -674,6 +748,74 @@ func scanEnvReferences(value string, names map[string]bool) {
 		}
 		index = end - 1
 	}
+}
+
+// detectUnescapedHashes walks the raw compose document and rejects literal
+// password hashes whose dollar signs were not doubled for Compose. Compose
+// would treat part of the hash as an environment variable and blank it before
+// the container starts, so the deployment must fail with this actionable
+// message instead of a missing environment variable for a hash fragment.
+func detectUnescapedHashes(value any, location string) error {
+	switch typed := value.(type) {
+	case string:
+		if containsUnescapedHash(typed) {
+			if location == "" {
+				location = "compose"
+			}
+			return fmt.Errorf("compose value %q contains a password hash with an unescaped $; escape every $ as $$ or pass the hash through an environment variable", location)
+		}
+	case []any:
+		for index, item := range typed {
+			if err := detectUnescapedHashes(item, fmt.Sprintf("%s[%d]", location, index)); err != nil {
+				return err
+			}
+		}
+	case map[string]any:
+		for key, item := range typed {
+			child := key
+			if location != "" {
+				child = location + "." + key
+			}
+			if err := detectUnescapedHashes(item, child); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func containsUnescapedHash(value string) bool {
+	normalized, escaped := normalizeEscapedDollars(value)
+	for _, pattern := range []*regexp.Regexp{bcryptHashPattern, argon2HashPattern} {
+		for _, location := range pattern.FindAllStringIndex(normalized, -1) {
+			for index := location[0]; index < location[1]; index++ {
+				if normalized[index] == '$' && !escaped[index] {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// normalizeEscapedDollars collapses every $$ pair into one literal dollar and
+// records whether that dollar was escaped. Hashes are matched against this
+// normalized form, so a partially escaped hash is still rejected.
+func normalizeEscapedDollars(value string) (string, []bool) {
+	var builder strings.Builder
+	builder.Grow(len(value))
+	escaped := make([]bool, 0, len(value))
+	for index := 0; index < len(value); index++ {
+		if value[index] == '$' && index+1 < len(value) && value[index+1] == '$' {
+			builder.WriteByte('$')
+			escaped = append(escaped, true)
+			index++
+			continue
+		}
+		builder.WriteByte(value[index])
+		escaped = append(escaped, false)
+	}
+	return builder.String(), escaped
 }
 
 // envReferenceRequired reports whether Compose needs a UI value for the

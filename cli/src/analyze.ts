@@ -14,7 +14,11 @@ import {
   type ComposeDocument,
   type ComposeService,
 } from "./compose.js";
-import { analyzeEnvironment, type EnvironmentAnalysis } from "./env.js";
+import {
+  analyzeEnvironment,
+  findUnescapedHashes,
+  type EnvironmentAnalysis,
+} from "./env.js";
 import { resolveComposeDocument } from "./system.js";
 import {
   configPathFor,
@@ -123,6 +127,15 @@ async function realPathIfExists(value: string): Promise<string | undefined> {
   } catch {
     return undefined;
   }
+}
+
+function hasFileReferences(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  for (const entry of Object.values(value)) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
+    if (typeof (entry as Record<string, unknown>).file === "string") return true;
+  }
+  return false;
 }
 
 async function inspectBuild(
@@ -547,25 +560,25 @@ function inspectServiceSecurity(
     if (mount.kind === "bind") {
       push(
         diagnostics,
-        "warning",
+        "error",
         "service.bind_mount",
-        `${name}: bind mount "${mount.source ?? "(unknown)"}" is outside named volume policies and backups.`,
+        `${name}: bind mount "${mount.source ?? "(unknown)"}" is a host path. Only named volumes and tmpfs are allowed. Use a named volume and copy the data into it.`,
         `${location}.volumes`,
       );
     } else if (mount.kind === "anonymous") {
       push(
         diagnostics,
-        "warning",
+        "error",
         "service.anonymous_volume",
-        `${name}: anonymous volume "${mount.target ?? "(unknown)"}" is not covered by size or backup policy. Use a named volume.`,
+        `${name}: anonymous volume "${mount.target ?? "(unknown)"}" is not allowed. Use a named volume so TinyCloud can manage its size and backup.`,
         `${location}.volumes`,
       );
     } else if (mount.kind === "other") {
       push(
         diagnostics,
-        "warning",
+        "error",
         "service.unknown_mount",
-        `${name}: mount "${mount.source ?? "(unknown)"}" is not a declared named volume.`,
+        `${name}: mount "${mount.source ?? "(unknown)"}" is not a declared named volume. Only named volumes and tmpfs are allowed.`,
         `${location}.volumes`,
       );
     }
@@ -699,7 +712,16 @@ export async function analyzeProject(
     return finish(config, undefined, emptyEnvironment);
   }
 
-  let document: ComposeDocument | undefined;
+  let rawDocument: ComposeDocument;
+  try {
+    rawDocument = await readComposeDocument(composeAbsolute);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    push(diagnostics, "error", "compose.parse", `could not read ${config.compose}: ${reason}`);
+    return finish(config, undefined, emptyEnvironment);
+  }
+
+  let document = rawDocument;
   let composeDir = path.dirname(composeAbsolute);
   let resolvedModel = false;
 
@@ -735,14 +757,14 @@ export async function analyzeProject(
     }
   }
 
-  if (document === undefined) {
-    try {
-      document = await readComposeDocument(composeAbsolute);
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      push(diagnostics, "error", "compose.parse", `could not read ${config.compose}: ${reason}`);
-      return finish(config, undefined, emptyEnvironment);
-    }
+  for (const location of findUnescapedHashes(rawDocument.raw)) {
+    push(
+      diagnostics,
+      "error",
+      "environment.unescaped_hash",
+      `password hash contains an unescaped "$". Escape every literal "$" as "$$", or pass the hash through a TinyCloud environment variable.`,
+      location,
+    );
   }
 
   const composePath = toPosixPath(path.relative(root, composeAbsolute));
@@ -766,12 +788,40 @@ export async function analyzeProject(
     );
   }
   for (const [name, definition] of Object.entries(document.volumes)) {
+    const location = `compose.volumes.${name}`;
     if (definition.external) {
       push(
         diagnostics,
-        "warning",
+        "error",
         "compose.volume_external",
-        `compose.volumes.${name}: external volume is shared outside the deployment.`,
+        `external volumes are not supported. Declare a named volume managed by TinyCloud instead.`,
+        location,
+      );
+    }
+    if (definition.driver !== undefined && definition.driver !== "local") {
+      push(
+        diagnostics,
+        "error",
+        "compose.volume_driver",
+        `volume driver "${definition.driver}" is not supported. Only named volumes with the local driver are allowed.`,
+        location,
+      );
+    }
+    if (definition.driverOpts !== undefined) {
+      const device =
+        typeof definition.driverOpts.device === "string"
+          ? definition.driverOpts.device
+          : undefined;
+      const detail =
+        device !== undefined
+          ? `this named volume is a host path volume in disguise: driver_opts.device is "${device}"`
+          : "this named volume sets driver_opts, so it is a custom volume and not a TinyCloud named volume";
+      push(
+        diagnostics,
+        "error",
+        "compose.volume_driver_opts",
+        `${detail}. Host paths and custom volume options are not allowed. Use a named volume without driver_opts and copy the existing data into it.`,
+        location,
       );
     }
     if (!resolvedModel && definition.name !== undefined) {
@@ -809,7 +859,7 @@ export async function analyzeProject(
       );
     }
   }
-  if (document.raw.secrets !== undefined) {
+  if (hasFileReferences(rawDocument.raw.secrets)) {
     push(
       diagnostics,
       "warning",
@@ -817,12 +867,12 @@ export async function analyzeProject(
       "compose.secrets: secret files must exist on the deployment host. TinyCloud does not create them yet.",
     );
   }
-  if (document.raw.configs !== undefined) {
+  if (hasFileReferences(rawDocument.raw.configs)) {
     push(
       diagnostics,
       "warning",
       "compose.configs",
-      "compose.configs: config files must exist on the deployment host. TinyCloud does not create them yet.",
+      "compose.configs: config files must exist on the deployment host. TinyCloud does not create them yet. Inline content does not need a file.",
     );
   }
 
@@ -1059,8 +1109,12 @@ export async function analyzeProject(
     );
   }
 
+  // Variable references and hash diagnostics come from the raw compose file.
+  // Compose resolution can drop configs content and may reinterpret escaped
+  // dollars, so the raw file is the stable source for required names. Resolved
+  // services are still used to find env_file entries and pass-through names.
   const environment = await analyzeEnvironment(
-    document.raw,
+    rawDocument.raw,
     document.services,
     root,
     composeDir,

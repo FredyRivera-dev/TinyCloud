@@ -98,6 +98,11 @@ interface PendingRequirement {
 
 const VARIABLE_NAME = /^([A-Za-z_][A-Za-z0-9_]*)/;
 const VARIABLE_OPERATOR = /^(:?[-+?])/;
+const BCRYPT_HASH_AT = /^\$2[abxy]\$\d{2}\$[./A-Za-z0-9]{53}/;
+const ARGON2_HASH_AT =
+  /^\$argon2(?:id|i|d)\$v=\d+\$m=\d+,t=\d+,p=\d+\$[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+/;
+const HASH_SEARCH =
+  /\$2[abxy]\$\d{2}\$[./A-Za-z0-9]{53}|\$argon2(?:id|i|d)\$v=\d+\$m=\d+,t=\d+,p=\d+\$[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+/g;
 
 function findClosingBrace(value: string, start: number): number {
   let depth = 1;
@@ -147,9 +152,55 @@ function addReference(
   }
 }
 
+function unescapedHashLength(value: string, index: number): number {
+  const candidate = value.slice(index);
+  const match = BCRYPT_HASH_AT.exec(candidate) ?? ARGON2_HASH_AT.exec(candidate);
+  return match?.[0].length ?? 0;
+}
+
+interface NormalizedDollars {
+  value: string;
+  escaped: boolean[];
+}
+
+// Collapses every $$ pair into one literal dollar and records whether that
+// dollar was escaped. Hashes are matched against this normalized form, so a
+// partially escaped hash is still rejected.
+function normalizeEscapedDollars(value: string): NormalizedDollars {
+  let normalized = "";
+  const escaped: boolean[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    if (value[index] === "$" && value[index + 1] === "$") {
+      normalized += "$";
+      escaped.push(true);
+      index += 1;
+      continue;
+    }
+    normalized += value[index];
+    escaped.push(false);
+  }
+  return { value: normalized, escaped };
+}
+
+function containsUnescapedHash(value: string): boolean {
+  const normalized = normalizeEscapedDollars(value);
+  HASH_SEARCH.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = HASH_SEARCH.exec(normalized.value)) !== null) {
+    for (let index = match.index; index < match.index + match[0].length; index += 1) {
+      if (normalized.value[index] === "$" && normalized.escaped[index] !== true) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // Supports ${VAR}, ${VAR:-default}, ${VAR-default}, ${VAR:?message},
 // ${VAR?message}, ${VAR:+alternate}, ${VAR+alternate}, nested defaults such as
-// ${A:-${B}} and bare $VAR. $$ is an escape and is ignored.
+// ${A:-${B}} and bare $VAR. $$ is an escape and is ignored. Password hashes
+// with unescaped dollars are reported separately so their segments do not
+// become fake environment requirements.
 function scanString(
   value: string,
   location: string,
@@ -162,6 +213,12 @@ function scanString(
 
     if (value[dollar + 1] === "$") {
       cursor = dollar + 2;
+      continue;
+    }
+
+    const hashLength = unescapedHashLength(value, dollar);
+    if (hashLength > 0) {
+      cursor = dollar + hashLength;
       continue;
     }
 
@@ -217,6 +274,34 @@ function collectVariables(
   for (const [key, entry] of Object.entries(value)) {
     collectVariables(entry, location === "" ? key : `${location}.${key}`, found);
   }
+}
+
+function collectUnescapedHashes(value: unknown, location: string, found: string[]): void {
+  if (typeof value === "string") {
+    if (containsUnescapedHash(value)) {
+      found.push(location === "" ? "(root)" : location);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    value.forEach((entry, index) =>
+      collectUnescapedHashes(entry, `${location}[${index}]`, found),
+    );
+    return;
+  }
+  if (typeof value !== "object" || value === null) return;
+  for (const [key, entry] of Object.entries(value)) {
+    collectUnescapedHashes(entry, location === "" ? key : `${location}.${key}`, found);
+  }
+}
+
+// Returns the locations of bcrypt or argon2 hashes whose literal dollars were
+// not escaped for Compose. Compose would interpret part of the hash as an
+// environment variable and blank it before the container starts.
+export function findUnescapedHashes(value: unknown, location = ""): string[] {
+  const found: string[] = [];
+  collectUnescapedHashes(value, location, found);
+  return found;
 }
 
 export function parseEnvFile(content: string): Map<string, string> {

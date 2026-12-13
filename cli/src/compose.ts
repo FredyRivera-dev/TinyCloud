@@ -79,6 +79,8 @@ export interface ComposeMount {
 export interface ComposeVolumeDefinition {
   external: boolean;
   name: string | undefined;
+  driver: string | undefined;
+  driverOpts: Record<string, unknown> | undefined;
 }
 
 export interface ComposeNetworkDefinition {
@@ -544,9 +546,13 @@ function extractVolumeDefinitions(
   if (volumes === undefined) return definitions;
   for (const [name, value] of Object.entries(volumes)) {
     const record = asRecord(value) ?? {};
+    const driverOpts =
+      record.driver_opts === undefined ? undefined : (asRecord(record.driver_opts) ?? {});
     definitions[name] = {
       external: isExternal(record.external),
       name: typeof record.name === "string" ? record.name : undefined,
+      driver: typeof record.driver === "string" ? record.driver : undefined,
+      driverOpts: driverOpts === undefined ? undefined : { ...driverOpts },
     };
   }
   return definitions;
