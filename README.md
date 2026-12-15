@@ -13,17 +13,17 @@ Push to GitHub. TinyCloud builds your stack, routes it to a domain, and keeps it
 **Full server in one command (Linux with Docker):**
 
 ```bash
-curl -fsSL https://installer.tinycloudapp.online/installer/full?v=main | bash
+curl -fsSL https://installer.tinycloudapp.online/installer/full | bash
 ```
 
-That downloads TinyCloud, generates the instance secrets, and starts the production stack. Re-running the installer updates the source tree while preserving the `.env` and Docker volumes. Ports bind to loopback only.
+That downloads the latest published release, generates the instance secrets, and starts the production stack. Re-running the installer updates the source tree while preserving the `.env` and Docker volumes. Ports bind to loopback only.
 
-Until the first GitHub release is published, `?v=main` is required; after that, omit it to install the latest release. See [`install/README.md`](install/README.md) for every option, version rule and security note.
+Pin an exact version with `?v=1.2.3`, or use `?v=main` for the development branch. See [`install/README.md`](install/README.md) for every option, version rule and security note.
 
 **CLI only (Node.js 20+), for developing apps:**
 
 ```bash
-curl -fsSL https://installer.tinycloudapp.online/installer/cli?v=main | bash
+curl -fsSL https://installer.tinycloudapp.online/installer/cli | bash
 ```
 
 This installs the `tinycloud` command for generating and validating `tinycloud.json` in user projects. It does not start a server.

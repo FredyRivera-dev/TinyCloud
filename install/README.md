@@ -60,11 +60,10 @@ a warning and rely on TLS integrity only. Release installs verify
 `tinycloud-source.tar.gz` against `checksums.txt` when `sha256sum` exists.
 
 Current live status, verified against
-`https://installer.tinycloudapp.online`: the Worker is deployed and
-`?v=main` serves the branch scripts with `200`. No GitHub release has been
-published yet, so omitting `v`, using `latest`, or pinning a version
-correctly returns `404` until the first tag triggers the release workflow.
-Until then, append `?v=main` to the canonical installer URLs.
+`https://installer.tinycloudapp.online`: the Worker is deployed, and the
+canonical URLs without a version resolve to the latest published release
+with `200`. `?v=main` serves the development branch, and `?v=X.Y.Z` pins an
+exact release.
 
 ## Full server installer
 
