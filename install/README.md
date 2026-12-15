@@ -51,8 +51,8 @@ The scripts served from a release already carry their tag embedded, so a
 pinned URL installs that exact version even when no flag is passed:
 
 ```bash
-curl -fsSL https://installer.tinycloudapp.online/installer/full?v=1.2.3 | bash
-curl -fsSL https://installer.tinycloudapp.online/installer/cli?v=1.2.3 | bash
+curl -fsSL https://installer.tinycloudapp.online/installer/full?v=X.Y.Z | bash
+curl -fsSL https://installer.tinycloudapp.online/installer/cli?v=X.Y.Z | bash
 ```
 
 For branch installs there is no checksum file in GitHub, so the scripts print
@@ -75,7 +75,7 @@ Canonical commands:
 
 ```bash
 curl -fsSL https://installer.tinycloudapp.online/installer/full | bash
-curl -fsSL https://installer.tinycloudapp.online/installer/full | bash -s -- --version 1.2.3
+curl -fsSL https://installer.tinycloudapp.online/installer/full | bash -s -- --version X.Y.Z
 ```
 
 The same script also works directly from the repository without the Worker:
@@ -142,7 +142,7 @@ does not start a server.
 
 ```bash
 curl -fsSL https://installer.tinycloudapp.online/installer/cli | bash
-curl -fsSL https://installer.tinycloudapp.online/installer/cli | bash -s -- --version 1.2.3
+curl -fsSL https://installer.tinycloudapp.online/installer/cli | bash -s -- --version X.Y.Z
 ```
 
 From the repository, without the Worker:
@@ -280,7 +280,7 @@ still free at installer traffic levels.
 
 ## Release assets
 
-Pushing a tag such as `v1.2.3` runs `.github/workflows/release.yml`, which:
+Pushing a version tag runs `.github/workflows/release.yml`, which:
 
 1. Syncs the CLI package version and its reported `--version` to the tag.
 2. Builds and tests the CLI.

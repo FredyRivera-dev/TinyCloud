@@ -18,7 +18,7 @@ curl -fsSL https://installer.tinycloudapp.online/installer/full | bash
 
 That downloads the latest published release, generates the instance secrets, and starts the production stack. Re-running the installer updates the source tree while preserving the `.env` and Docker volumes. Ports bind to loopback only.
 
-Pin an exact version with `?v=1.2.3`, or use `?v=main` for the development branch. See [`install/README.md`](install/README.md) for every option, version rule and security note.
+Pin an exact version with `?v=X.Y.Z`, or use `?v=main` for the development branch. See [`install/README.md`](install/README.md) for every option, version rule and security note.
 
 **CLI only (Node.js 20+), for developing apps:**
 
