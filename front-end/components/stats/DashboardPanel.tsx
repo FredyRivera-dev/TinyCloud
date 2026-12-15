@@ -141,9 +141,7 @@ export function Panel({
           <h3 className="min-w-0 truncate pb-2.5 text-xs font-medium">{title}</h3>
         )}
         {rightLabel ? (
-          <span className="shrink-0 pb-2.5 text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
-            {rightLabel}
-          </span>
+          <span className="shrink-0 pb-2.5 text-[11px] text-muted-foreground">{rightLabel}</span>
         ) : null}
       </div>
       <div className="flex-1 p-2">{children}</div>
