@@ -20,13 +20,13 @@ That downloads the latest published release, generates the instance secrets, and
 
 Pin an exact version with `?v=X.Y.Z`, or use `?v=main` for the development branch. See [`install/README.md`](install/README.md) for every option, version rule and security note.
 
-**CLI only (Node.js 20+), for developing apps:**
+**CLI (Node.js 20+), for preparing app repositories and managing an existing server:**
 
 ```bash
 curl -fsSL https://installer.tinycloudapp.online/installer/cli | bash
 ```
 
-This installs the `tinycloud` command for generating and validating `tinycloud.json` in user projects. It does not start a server.
+This installs the `tinycloud` command used to create and validate `tinycloud.json` in your app repositories. It does not start a server.
 
 Once TinyCloud is installed on a host, the same binary manages that local installation. This namespace is Docker Compose only: it never calls the API, needs no login, and does not manage user projects or deployments.
 
@@ -53,7 +53,7 @@ It is intentionally not:
 ## ✨ Features
 
 - **Git deploys**: Link a repository branch, deploy manually, or deploy automatically on every push.
-- **Docker Compose native**: Build or pull every service in your Compose file, with CPU and memory limits from `tinycloud.json`.
+- **Docker Compose native**: Build or pull every service in your Compose file, with public routes, resource limits and volume policies from `tinycloud.json`.
 - **Selective public routes**: Expose only the services you choose, on hostnames from your linked Cloudflare zones.
 - **Deployment plans**: Every deploy after the first is compared with the running release. Safe changes apply automatically, destructive changes require confirmation, and blocked changes stop the deployment.
 - **Rollbacks**: Queue a new deployment from any previous successful release.
@@ -159,21 +159,35 @@ Run `make help` for every target, and see [`.env.example`](.env.example) for the
 
 ## 🚀 First deploy
 
-A deployment needs a GitHub repository with a Compose file and a valid `tinycloud.json`.
+A deployment needs a GitHub repository with a Compose file and a valid `tinycloud.json` at the repository root. See [Project configuration](#-project-configuration) for what goes inside and how to generate it.
 
 1. Complete `/setup` and sign in as the administrator.
-2. Link a Cloudflare zone in **Domains**. A main route is required for the GitHub App, and every public hostname must belong to a linked zone.
+2. Link a Cloudflare zone in **Domains**. A main route is required for the GitHub App, and every public hostname in `tinycloud.json` must belong to a linked zone.
 3. Create the GitHub App in **Admin → GitHub**, then connect and install it from **Profile**.
 4. Create a project and add its members.
-5. Link the repository and branch from the project page.
-6. Add the environment variables reported by `tinycloud env` in **Environment variables**.
-7. Push to the linked branch, or start a deployment from the project page.
+5. In your repository root, run `tinycloud init .` and answer the prompts. Commit the generated `tinycloud.json` next to your Compose file and push it.
+6. Link the repository and branch from the project page. Only repositories with a valid `tinycloud.json` on the selected branch are listed.
+7. Run `tinycloud env .` in your repository to see which environment variables are required, then add their values in **Environment variables**.
+8. Push to the linked branch, or start a deployment from the project page.
 
 Each deployment moves through `fetch → validate → plan → build → apply → verify → routes → finalize`. Live events are streamed to the UI.
 
 ## 🧩 Project configuration
 
-`tinycloud.json` lives at the repository root, next to the Compose file. It declares which services are apps or databases, which apps get a public route, and what resources they use.
+`tinycloud.json` is a short file at the root of the repository, next to the Compose file. It is required: TinyCloud only links a repository and branch when this file exists and is valid.
+
+Compose describes how to run the containers. `tinycloud.json` describes how TinyCloud should treat them:
+
+- which services are **apps** and which are **databases**;
+- which apps are published on a domain, and on which container port;
+- optional CPU, memory and storage limits;
+- optional size and backup policy for named volumes.
+
+Services omitted from `tinycloud.json` still run as part of the Compose stack, but they get no public route, resource limits or volume policy. Environment variable values do not go in this file; they are defined in the TinyCloud UI.
+
+### Minimal working example
+
+For a Compose file with `web` and `db` services, put this `tinycloud.json` next to it:
 
 ```json
 {
@@ -182,8 +196,7 @@ Each deployment moves through `fetch → validate → plan → build → apply �
   "services": {
     "web": {
       "type": "app",
-      "expose": [{ "domain": "app.example.com", "port": 3000 }],
-      "resources": { "cpu": 1, "memory": "512MiB" }
+      "expose": [{ "domain": "app.example.com", "port": 3000 }]
     },
     "db": {
       "type": "database",
@@ -193,22 +206,60 @@ Each deployment moves through `fetch → validate → plan → build → apply �
 }
 ```
 
-Generate and check it with the CLI:
+- The keys inside `services` must match service names in the Compose file.
+- `web` is exposed at `app.example.com` and forwarded to port `3000` inside the container. Use the container port, not a host port from `ports:`, and use a hostname from a Cloudflare zone linked in **Domains**. Host ports are ignored; public traffic goes through the Cloudflare tunnel.
+- `db` is internal and cannot be exposed. Supported engines are `postgres`, `mysql`, `mariadb`, `mongodb`, `valkey` and `redis`. **Database Studio** is available for Postgres projects.
 
-```bash
-cd cli
-npm install
-npm run build
-npm link
+### Fields
 
-tinycloud init .
-tinycloud validate .
-tinycloud inspect .
-tinycloud diff . --baseline ../previous-release
-tinycloud doctor .
+Top-level fields:
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `version` | No, defaults to `2` | File format version. Use `2`. Version `1` is legacy and does not support `resources` or `volumes`. |
+| `compose` | No, defaults to `docker-compose.yml` | Path to the Compose file, relative to the repository root. Set it explicitly if your file is named differently, for example `compose.yaml`. |
+| `services` | Yes in practice | Map keyed by service name from the Compose file. A service must appear here to get a route, limits or volume policy. |
+
+Fields inside each service:
+
+| Field | Applies to | Required | Description |
+| --- | --- | --- | --- |
+| `type` | all | Yes | `app` or `database`. |
+| `expose` | apps | No | List of `{ "domain": "...", "port": ... }` public routes. Omit it for private apps and workers. Databases cannot use `expose`. |
+| `engine` | databases | Yes | `postgres`, `mysql`, `mariadb`, `mongodb`, `valkey` or `redis`. |
+| `resources` | all | No | Optional limits: `cpu`, `memory` and `storage`. Set at least one when the object is present. Sizes look like `"512MiB"` or `"1GiB"`. |
+| `volumes` | all | No | Optional policies for named volumes mounted by the service, keyed by volume name: `{ "size": "10GiB", "backup": true }`. `size` is required and `backup` defaults to `false`. |
+
+Optional fields go inside an app or database service:
+
+```json
+"resources": { "cpu": 1, "memory": "512MiB", "storage": "1GiB" },
+"volumes": { "uploads": { "size": "5GiB", "backup": true } }
 ```
 
-`tinycloud env` lists the variables the UI must provide. See [`cli/README.md`](cli/README.md) for the full schema and every command.
+Only named volumes declared in the Compose file belong in `volumes`. Bind mounts, anonymous volumes, external volumes and custom volume drivers are rejected. A volume shared by several services is declared once, under one of them.
+
+### Generate and validate
+
+From your repository root:
+
+```bash
+tinycloud init .       # interactive wizard, reads your Compose file
+tinycloud validate .   # checks tinycloud.json against the Compose file
+tinycloud inspect .    # prints the resolved deployment plan
+tinycloud env .        # lists environment variables to define in the UI
+tinycloud doctor .     # checks local deployment readiness
+```
+
+`tinycloud init .` walks through each Compose service and can prefill ports, resource limits and volume sizes detected in the Compose file. For scripts or CI, `tinycloud init . --yes` writes a skeleton with `services: {}`; it passes validation, but you still need to define your services before anything is exposed. Use `--force` to overwrite an existing file.
+
+To compare against a previous release:
+
+```bash
+tinycloud diff . --baseline ../previous-release
+```
+
+Install the CLI with the CLI command shown at the top of this README before using these commands in your app repositories. To build it from source, see [`cli/README.md`](cli/README.md#development). See [`cli/README.md`](cli/README.md#tinycloudjson-reference) for the full reference and every command.
 
 ## 🏗️ Architecture
 
