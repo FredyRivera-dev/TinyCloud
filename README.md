@@ -159,14 +159,14 @@ Run `make help` for every target, and see [`.env.example`](.env.example) for the
 
 ## 🚀 First deploy
 
-A deployment needs a GitHub repository with a Compose file and a valid `tinycloud.json` at the repository root. See [Project configuration](#-project-configuration) for what goes inside and how to generate it.
+A deployment needs a GitHub repository with a Compose file and a valid `tinycloud.json` at the repository root. You can generate `tinycloud.json` from the web UI while linking the repository, or with the CLI. See [Project configuration](#-project-configuration) for what goes inside and how to generate it.
 
 1. Complete `/setup` and sign in as the administrator.
 2. Link a Cloudflare zone in **Domains**. A main route is required for the GitHub App, and every public hostname in `tinycloud.json` must belong to a linked zone.
 3. Create the GitHub App in **Admin → GitHub**, then connect and install it from **Profile**.
 4. Create a project and add its members.
-5. In your repository root, run `tinycloud init .` and answer the prompts. Commit the generated `tinycloud.json` next to your Compose file and push it.
-6. Link the repository and branch from the project page. Only repositories with a valid `tinycloud.json` on the selected branch are listed.
+5. Link the repository and branch from the project page. All repositories in the installation are listed: repositories with a valid `tinycloud.json` link directly, and repositories marked `needs tinycloud.json` or `invalid tinycloud.json` can open **Generate tinycloud.json** to inspect the Compose file, edit services, domains, ports, limits and volumes, and copy, download or commit the generated file to the branch. For public routes, pick a linked Cloudflare domain and type only the subdomain or prefix; leave it empty to use the root domain. The GitHub App needs **Contents: Read and write** to commit directly; commit and link does not queue a deployment automatically.
+6. Alternatively, from your repository root run `tinycloud init .` and answer the prompts. Commit the generated `tinycloud.json` next to your Compose file and push it, then link the repository in TinyCloud. The CLI remains useful for local workflows, scripts and CI.
 7. Run `tinycloud env .` in your repository to see which environment variables are required, then add their values in **Environment variables**.
 8. Push to the linked branch, or start a deployment from the project page.
 
@@ -175,6 +175,8 @@ Each deployment moves through `fetch → validate → plan → build → apply �
 ## 🧩 Project configuration
 
 `tinycloud.json` is a short file at the root of the repository, next to the Compose file. It is required: TinyCloud only links a repository and branch when this file exists and is valid.
+
+You do not have to write it by hand. When linking a repository from a project, the UI lists all repositories in the GitHub installation with their status. For repositories without `tinycloud.json` (or with an invalid file), **Generate tinycloud.json** reads the Compose file on the selected branch, suggests apps, databases, container ports, resource limits and named volumes, and validates the result against the same schema used by the deployer before you copy it, download it or commit it to the branch. An existing `tinycloud.json` is never regenerated or overwritten.
 
 Compose describes how to run the containers. `tinycloud.json` describes how TinyCloud should treat them:
 
@@ -241,7 +243,9 @@ Only named volumes declared in the Compose file belong in `volumes`. Bind mounts
 
 ### Generate and validate
 
-From your repository root:
+From the web UI, open **Link repository** (or **Change repository**) on a project, select a repository and branch, and choose **Generate tinycloud.json** when the repository is marked `needs tinycloud.json` or `invalid tinycloud.json`. TinyCloud looks for `compose.yaml`, `compose.yml`, `docker-compose.yml` and `docker-compose.yaml` at the repository root and shows warnings for things it cannot resolve automatically, such as `include`, `extends`, host port mappings, bind mounts and anonymous volumes. For each public route, select one of the Cloudflare domains linked in **Domains** and type only the subdomain or prefix, or leave it empty for the root domain. The generated config is validated against the deployer schema, the selected Compose file and the linked zones. If the GitHub App has **Contents: Read and write**, **Commit and link repository** adds `tinycloud.json` to the selected branch (without overwriting an existing file) and links the project. Without that permission, or if the branch is protected, use **Copy JSON** or **Download tinycloud.json** and commit the file manually.
+
+For local workflows, scripts and CI, run from your repository root:
 
 ```bash
 tinycloud init .       # interactive wizard, reads your Compose file

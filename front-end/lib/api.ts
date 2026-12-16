@@ -140,6 +140,18 @@ type ApiError = {
   message: string;
 };
 
+export type ConfigValidationIssue = {
+  path?: string;
+  message: string;
+};
+
+export type ApiRequestError = Error & {
+  status?: number;
+  code?: string;
+  errors?: ConfigValidationIssue[];
+  warnings?: ConfigValidationIssue[];
+};
+
 function getAuthHeader(): Record<string, string> {
   const token = useAuthStore.getState().token;
   if (!token) return {};
@@ -156,14 +168,26 @@ async function handleUnauthorized(res: Response) {
   }
 }
 
-async function parseError(res: Response, fallback: string): Promise<Error> {
+async function parseError(res: Response, fallback: string): Promise<ApiRequestError> {
   let msg = fallback;
+  let code: string | undefined;
+  let errors: ConfigValidationIssue[] | undefined;
+  let warnings: ConfigValidationIssue[] | undefined;
   try {
-    const j = (await res.json()) as ApiError;
+    const j = (await res.json()) as Partial<ApiError> & {
+      errors?: ConfigValidationIssue[];
+      warnings?: ConfigValidationIssue[];
+    };
     msg = j.message || msg;
+    code = j.error || undefined;
+    errors = Array.isArray(j.errors) ? j.errors : undefined;
+    warnings = Array.isArray(j.warnings) ? j.warnings : undefined;
   } catch {}
-  const err = new Error(msg);
-  (err as unknown as { status: number }).status = res.status;
+  const err = new Error(msg) as ApiRequestError;
+  err.status = res.status;
+  err.code = code;
+  err.errors = errors;
+  err.warnings = warnings;
   return err;
 }
 
@@ -771,12 +795,72 @@ export type GitHubProfileStatus = {
   installations: GitHubInstallation[];
 };
 
+export type GitHubRepoConfigStatus = "ready" | "missing_config" | "invalid_config";
+
 export type GitHubRepo = {
   repo_id: number;
   full_name: string;
   private: boolean;
   default_branch: string;
+  config_status: GitHubRepoConfigStatus;
   config?: Record<string, unknown>;
+};
+
+export type GitHubReposResponse = {
+  repositories: GitHubRepo[];
+  can_write_contents: boolean;
+};
+
+export type DatabaseEngine = "postgres" | "mysql" | "mariadb" | "mongodb" | "valkey" | "redis";
+
+export type ComposeResources = {
+  cpu?: number;
+  memory?: string;
+  storage?: string;
+};
+
+export type ComposeVolumeSuggestion = {
+  name: string;
+  size: string;
+  backup: boolean;
+};
+
+export type ComposeServicePreview = {
+  name: string;
+  source: string;
+  type: "app" | "database" | "skip";
+  engine: DatabaseEngine | "";
+  ports: number[];
+  resources?: ComposeResources | null;
+  volumes: ComposeVolumeSuggestion[];
+  warnings: string[];
+};
+
+export type ComposePreview = {
+  repo: string;
+  branch: string;
+  compose_file: string;
+  services: ComposeServicePreview[];
+  zones: string[];
+  warnings: string[];
+};
+
+export type ConfigValidationResult = {
+  valid: boolean;
+  errors: ConfigValidationIssue[];
+  warnings: ConfigValidationIssue[];
+};
+
+export type ConfigCommitResult = {
+  source: ProjectSource;
+  commit_sha: string;
+};
+
+export type ProjectConfigPayload = {
+  installation_id: number;
+  repo: string;
+  branch: string;
+  config: Record<string, unknown>;
 };
 
 export type GitHubBranch = {
@@ -901,13 +985,58 @@ export async function getProjectSource(
 export async function getProjectSourceRepos(
   projectId: string,
   installationId: number,
-): Promise<GitHubRepo[]> {
-  const res = await apiFetch<{ repositories: GitHubRepo[] }>(
+): Promise<GitHubReposResponse> {
+  return apiFetch<GitHubReposResponse>(
     `/projects/${projectId}/source/repos?installation_id=${installationId}`,
     { headers: authHeaders() },
     "Failed to load repositories",
   );
-  return res.repositories;
+}
+
+export async function getProjectSourceComposePreview(
+  projectId: string,
+  params: { installation_id: number; repo: string; branch: string },
+): Promise<ComposePreview> {
+  const query = new URLSearchParams({
+    installation_id: String(params.installation_id),
+    repo: params.repo,
+    branch: params.branch,
+  });
+  return apiFetch<ComposePreview>(
+    `/projects/${projectId}/source/compose-preview?${query.toString()}`,
+    { headers: authHeaders() },
+    "Failed to inspect the Compose file",
+  );
+}
+
+export async function validateProjectConfig(
+  projectId: string,
+  params: ProjectConfigPayload,
+): Promise<ConfigValidationResult> {
+  return apiFetch<ConfigValidationResult>(
+    `/projects/${projectId}/source/config/validate`,
+    {
+      method: "POST",
+      headers: authHeaders(true),
+      body: JSON.stringify(params),
+    },
+    "Failed to validate tinycloud.json",
+  );
+}
+
+export async function commitProjectConfig(
+  projectId: string,
+  params: ProjectConfigPayload,
+): Promise<ConfigCommitResult> {
+  return apiFetch<ConfigCommitResult>(
+    `/projects/${projectId}/source/config/commit`,
+    {
+      method: "POST",
+      headers: authHeaders(true),
+      body: JSON.stringify(params),
+    },
+    "Failed to commit tinycloud.json",
+  );
 }
 
 export async function getProjectSourceBranches(

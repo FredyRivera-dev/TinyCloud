@@ -3,7 +3,10 @@ package github
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
+
+	"tinycloud/backend/internal/projectconfig"
 )
 
 var (
@@ -15,11 +18,61 @@ var (
 	ErrConflict                = errors.New("conflict")
 	ErrInstallationUnavailable = errors.New("installation unavailable")
 	ErrConfigMissing           = errors.New("tinycloud.json is missing or invalid")
+	ErrConfigInvalid           = errors.New("tinycloud.json is invalid")
+	ErrConfigExists            = errors.New("tinycloud.json already exists on this branch")
+	ErrComposeMissing          = errors.New("no Compose file was found at the repository root (compose.yaml, compose.yml, docker-compose.yml, docker-compose.yaml)")
+	ErrComposeInvalid          = errors.New("compose file is invalid")
+	ErrContentsWriteRequired   = errors.New("the GitHub App needs Contents: Read and write permission")
+	ErrCommitRejected          = errors.New("github rejected the commit")
 	ErrRateLimited             = errors.New("github rate limit reached")
 	ErrChecksNotImplemented    = errors.New("checks are not implemented yet")
 	ErrSourceInactive          = errors.New("repository source is not active")
 	ErrSourceMissing           = errors.New("repository source is not linked")
 )
+
+const (
+	RepoConfigReady   = "ready"
+	RepoConfigMissing = "missing_config"
+	RepoConfigInvalid = "invalid_config"
+)
+
+// ConfigValidationError carries the field-level validation result when a
+// commit is rejected because tinycloud.json is invalid for the Compose file.
+type ConfigValidationError struct {
+	Result projectconfig.ValidationResult
+}
+
+func (e *ConfigValidationError) Error() string {
+	if len(e.Result.Errors) == 0 {
+		return ErrConfigInvalid.Error()
+	}
+	first := e.Result.Errors[0]
+	if first.Path != "" {
+		return fmt.Sprintf("%s: %s: %s", ErrConfigInvalid, first.Path, first.Message)
+	}
+	return fmt.Sprintf("%s: %s", ErrConfigInvalid, first.Message)
+}
+
+func (e *ConfigValidationError) Unwrap() error {
+	return ErrConfigInvalid
+}
+
+// CommitRejectedError carries an actionable GitHub error message while still
+// matching ErrCommitRejected with errors.Is.
+type CommitRejectedError struct {
+	Message string
+}
+
+func (e *CommitRejectedError) Error() string {
+	if e.Message == "" {
+		return ErrCommitRejected.Error()
+	}
+	return fmt.Sprintf("%s: %s", ErrCommitRejected, e.Message)
+}
+
+func (e *CommitRejectedError) Unwrap() error {
+	return ErrCommitRejected
+}
 
 // App is the singleton GitHub App created through the manifest flow. Encrypted
 // fields are never serialized; the service decrypts them into unexported
@@ -113,7 +166,18 @@ type Repo struct {
 	FullName      string          `json:"full_name"`
 	Private       bool            `json:"private"`
 	DefaultBranch string          `json:"default_branch"`
+	ConfigStatus  string          `json:"config_status"`
 	Config        json.RawMessage `json:"config,omitempty"`
+}
+
+type RepoList struct {
+	Repositories     []Repo `json:"repositories"`
+	CanWriteContents bool   `json:"can_write_contents"`
+}
+
+type ConfigCommitResult struct {
+	Source    ProjectSource `json:"source"`
+	CommitSHA string        `json:"commit_sha"`
 }
 
 type Branch struct {

@@ -656,6 +656,24 @@ func (s *Store) ListDomainOptions(ctx context.Context) ([]DomainOption, error) {
 	return out, rows.Err()
 }
 
+func (s *Store) ListZoneNames(ctx context.Context) ([]string, error) {
+	rows, err := s.db.Query(ctx, `SELECT name FROM domains ORDER BY lower(name)`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]string, 0)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out = append(out, name)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) CountMainDomains(ctx context.Context) (int, error) {
 	var count int
 	err := s.db.QueryRow(ctx, `SELECT count(*)::int FROM domain_routes WHERE kind = 'main'`).Scan(&count)

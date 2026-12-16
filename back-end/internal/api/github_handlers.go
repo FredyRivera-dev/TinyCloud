@@ -237,13 +237,29 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 
 // enqueuePushDeployment turns a verified push into a queued deployment. The
 // deployer still fetches and re-validates the exact commit.
+type pushHeadCommit struct {
+	Message  string   `json:"message"`
+	Added    []string `json:"added"`
+	Modified []string `json:"modified"`
+	Removed  []string `json:"removed"`
+}
+
+// isGeneratedConfigCommit reports whether a push only added the tinycloud.json
+// created by the UI config generator. Linking that file must not queue a
+// deployment automatically.
+func isGeneratedConfigCommit(commit *pushHeadCommit) bool {
+	if commit == nil || strings.TrimSpace(commit.Message) != github.CommitConfigMessage {
+		return false
+	}
+	return len(commit.Added) == 1 && commit.Added[0] == "tinycloud.json" &&
+		len(commit.Modified) == 0 && len(commit.Removed) == 0
+}
+
 func (s *Server) enqueuePushDeployment(r *http.Request, body []byte) {
 	var payload struct {
-		Ref        string `json:"ref"`
-		After      string `json:"after"`
-		HeadCommit *struct {
-			Message string `json:"message"`
-		} `json:"head_commit"`
+		Ref        string          `json:"ref"`
+		After      string          `json:"after"`
+		HeadCommit *pushHeadCommit `json:"head_commit"`
 		Repository *struct {
 			ID int64 `json:"id"`
 		} `json:"repository"`
@@ -258,6 +274,10 @@ func (s *Server) enqueuePushDeployment(r *http.Request, body []byte) {
 	message := ""
 	if payload.HeadCommit != nil {
 		message = payload.HeadCommit.Message
+	}
+	if isGeneratedConfigCommit(payload.HeadCommit) {
+		s.logger.Info("push ignored because TinyCloud created tinycloud.json while linking", "repo_id", payload.Repository.ID, "branch", branch, "sha", payload.After)
+		return
 	}
 	deployment, ok, err := s.deployments.EnqueuePush(r.Context(), payload.Repository.ID, branch, payload.After, message)
 	if errors.Is(err, deployments.ErrProjectPaused) {
@@ -313,7 +333,140 @@ func (s *Server) handleProjectSourceRepos(w http.ResponseWriter, r *http.Request
 		s.writeGitHubError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"repositories": repos})
+	writeJSON(w, http.StatusOK, repos)
+}
+
+type projectConfigRequest struct {
+	InstallationID int64           `json:"installation_id"`
+	Repo           string          `json:"repo"`
+	Branch         string          `json:"branch"`
+	Config         json.RawMessage `json:"config"`
+}
+
+func validSourceRepo(repo string) bool {
+	parts := strings.Split(repo, "/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return false
+	}
+	for _, part := range parts {
+		for _, r := range part {
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
+				r == '.' || r == '_' || r == '-' {
+				continue
+			}
+			return false
+		}
+	}
+	return true
+}
+
+func decodeProjectConfigRequest(w http.ResponseWriter, r *http.Request) (projectConfigRequest, bool) {
+	var req projectConfigRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "Invalid request body")
+		return projectConfigRequest{}, false
+	}
+	req.Repo = strings.TrimSpace(req.Repo)
+	req.Branch = strings.TrimSpace(req.Branch)
+	if req.InstallationID <= 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "installation_id is required")
+		return projectConfigRequest{}, false
+	}
+	if !validSourceRepo(req.Repo) {
+		writeError(w, http.StatusBadRequest, "bad_request", "repo must be owner/name")
+		return projectConfigRequest{}, false
+	}
+	if req.Branch == "" || len(req.Branch) > 255 {
+		writeError(w, http.StatusBadRequest, "bad_request", "branch is required")
+		return projectConfigRequest{}, false
+	}
+	return req, true
+}
+
+func (s *Server) handleProjectSourceComposePreview(w http.ResponseWriter, r *http.Request) {
+	project, current, ok := s.loadProjectAccess(w, r)
+	if !ok {
+		return
+	}
+	if !canManageProjectSource(project, current.Role) {
+		writeError(w, http.StatusForbidden, "forbidden", "Only admins and project owners can configure a repository")
+		return
+	}
+	installationID, err := strconv.ParseInt(r.URL.Query().Get("installation_id"), 10, 64)
+	if err != nil || installationID <= 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "installation_id is required")
+		return
+	}
+	repo := strings.TrimSpace(r.URL.Query().Get("repo"))
+	branch := strings.TrimSpace(r.URL.Query().Get("branch"))
+	if !validSourceRepo(repo) {
+		writeError(w, http.StatusBadRequest, "bad_request", "repo must be owner/name")
+		return
+	}
+	if branch == "" || len(branch) > 255 {
+		writeError(w, http.StatusBadRequest, "bad_request", "branch is required")
+		return
+	}
+	preview, err := s.github.ComposePreview(r.Context(), current.ID, installationID, repo, branch)
+	if err != nil {
+		s.writeGitHubError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, preview)
+}
+
+func (s *Server) handleValidateProjectConfig(w http.ResponseWriter, r *http.Request) {
+	project, current, ok := s.loadProjectAccess(w, r)
+	if !ok {
+		return
+	}
+	if !canManageProjectSource(project, current.Role) {
+		writeError(w, http.StatusForbidden, "forbidden", "Only admins and project owners can configure a repository")
+		return
+	}
+	req, ok := decodeProjectConfigRequest(w, r)
+	if !ok {
+		return
+	}
+	result, err := s.github.ValidateProjectConfig(r.Context(), current.ID, req.InstallationID, req.Repo, req.Branch, req.Config)
+	if err != nil {
+		s.writeGitHubError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleCommitProjectConfig(w http.ResponseWriter, r *http.Request) {
+	project, current, ok := s.loadProjectAccess(w, r)
+	if !ok {
+		return
+	}
+	if !canManageProjectSource(project, current.Role) {
+		writeError(w, http.StatusForbidden, "forbidden", "Only admins and project owners can configure a repository")
+		return
+	}
+	req, ok := decodeProjectConfigRequest(w, r)
+	if !ok {
+		return
+	}
+	result, err := s.github.CommitProjectConfig(
+		r.Context(), project.ID, current.ID, req.InstallationID, req.Repo, req.Branch, req.Config,
+	)
+	if err != nil {
+		var validationErr *github.ConfigValidationError
+		if errors.As(err, &validationErr) {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+				"error":    "config_invalid",
+				"message":  validationErr.Error(),
+				"errors":   validationErr.Result.Errors,
+				"warnings": validationErr.Result.Warnings,
+			})
+			return
+		}
+		s.writeGitHubError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
 }
 
 func (s *Server) handleProjectSourceBranches(w http.ResponseWriter, r *http.Request) {
@@ -458,6 +611,23 @@ func (s *Server) writeGitHubError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "installation_unavailable", "The GitHub App installation is suspended or removed")
 	case errors.Is(err, github.ErrConfigMissing):
 		writeError(w, http.StatusUnprocessableEntity, "config_missing", "The repository must contain a valid tinycloud.json")
+	case errors.Is(err, github.ErrComposeMissing):
+		writeError(w, http.StatusUnprocessableEntity, "compose_missing", err.Error())
+	case errors.Is(err, github.ErrComposeInvalid):
+		writeError(w, http.StatusUnprocessableEntity, "compose_invalid", err.Error())
+	case errors.Is(err, github.ErrConfigInvalid):
+		writeError(w, http.StatusUnprocessableEntity, "config_invalid", err.Error())
+	case errors.Is(err, github.ErrConfigExists):
+		writeError(w, http.StatusConflict, "config_exists", "tinycloud.json already exists on this branch. Copy or download the generated file and merge it manually.")
+	case errors.Is(err, github.ErrContentsWriteRequired):
+		writeError(w, http.StatusForbidden, "github_contents_write_required", "The GitHub App needs Contents: Read and write permission. Update the app permission in GitHub or use Copy JSON or Download tinycloud.json.")
+	case errors.Is(err, github.ErrCommitRejected):
+		message := "GitHub rejected the commit. The branch may be protected; copy or download the generated file instead."
+		var commitErr *github.CommitRejectedError
+		if errors.As(err, &commitErr) && commitErr.Message != "" {
+			message = "GitHub rejected the commit: " + commitErr.Message + " You can copy or download the generated file instead."
+		}
+		writeError(w, http.StatusUnprocessableEntity, "github_commit_failed", message)
 	case errors.Is(err, github.ErrConflict):
 		writeError(w, http.StatusConflict, "conflict", "That repository and branch are already linked")
 	case errors.Is(err, github.ErrRateLimited):

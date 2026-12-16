@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -285,8 +286,10 @@ func (s *Service) listInstallationRepos(ctx context.Context, app App, installati
 }
 
 type repoPayload struct {
-	ID       int64  `json:"id"`
-	FullName string `json:"full_name"`
+	ID            int64  `json:"id"`
+	FullName      string `json:"full_name"`
+	Private       bool   `json:"private"`
+	DefaultBranch string `json:"default_branch"`
 }
 
 func (s *Service) getRepo(ctx context.Context, app App, installationID int64, owner, repo string) (repoPayload, error) {
@@ -312,52 +315,142 @@ func (s *Service) getRepo(ctx context.Context, app App, installationID int64, ow
 	return payload, nil
 }
 
-func (s *Service) getRepoConfig(ctx context.Context, app App, installationID int64, owner, repo, ref string) (RepoConfig, error) {
+type repoFile struct {
+	Found    bool
+	IsFile   bool
+	Raw      []byte
+	SHA      string
+	TooLarge bool
+}
+
+type repoFilePayload struct {
+	Type     string `json:"type"`
+	Content  string `json:"content"`
+	Encoding string `json:"encoding"`
+	Size     int    `json:"size"`
+	SHA      string `json:"sha"`
+}
+
+func escapeContentPath(filePath string) string {
+	parts := strings.Split(filePath, "/")
+	for index := range parts {
+		parts[index] = url.PathEscape(parts[index])
+	}
+	return strings.Join(parts, "/")
+}
+
+func (s *Service) getRepoFile(ctx context.Context, app App, installationID int64, owner, repo, filePath, ref string, maxBytes int) (repoFile, error) {
 	token, err := s.installationToken(ctx, app, installationID)
 	if err != nil {
-		return RepoConfig{}, err
+		return repoFile{}, err
 	}
-	var payload struct {
-		Content  string `json:"content"`
-		Encoding string `json:"encoding"`
-		Size     int    `json:"size"`
-		SHA      string `json:"sha"`
-	}
+	var raw json.RawMessage
 	_, err = s.apiRequest(ctx, http.MethodGet,
-		"/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo)+"/contents/tinycloud.json?ref="+url.QueryEscape(ref),
-		token, nil, &payload)
+		"/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo)+"/contents/"+escapeContentPath(filePath)+"?ref="+url.QueryEscape(ref),
+		token, nil, &raw)
 	if err != nil {
 		var apiErr *apiError
 		if errors.As(err, &apiErr) {
 			if apiErr.Status == 404 {
-				return RepoConfig{Found: false}, nil
+				return repoFile{Found: false}, nil
 			}
 			if apiErr.Status == 403 || apiErr.Status == 429 {
-				return RepoConfig{}, ErrRateLimited
+				return repoFile{}, ErrRateLimited
 			}
 		}
-		return RepoConfig{}, err
+		return repoFile{}, err
+	}
+	var payload repoFilePayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		// The contents endpoint returns a JSON array for a directory.
+		var list []json.RawMessage
+		if json.Unmarshal(raw, &list) == nil {
+			return repoFile{Found: true}, nil
+		}
+		return repoFile{Found: true}, nil
+	}
+	if payload.Type != "" && payload.Type != "file" {
+		return repoFile{Found: true, SHA: payload.SHA}, nil
+	}
+	if payload.Size > maxBytes {
+		return repoFile{Found: true, IsFile: true, SHA: payload.SHA, TooLarge: true}, nil
 	}
 	if payload.Encoding != "base64" || payload.Content == "" {
-		return RepoConfig{Found: true}, nil
+		return repoFile{Found: true, IsFile: true, SHA: payload.SHA, Raw: []byte{}}, nil
 	}
-	if payload.Size > 64*1024 {
-		return RepoConfig{Found: true}, nil
+	decoded, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(payload.Content, "\n", ""))
+	if err != nil {
+		return repoFile{Found: true, IsFile: true, SHA: payload.SHA}, nil
 	}
-	raw, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(payload.Content, "\n", ""))
-	if err != nil || len(raw) == 0 || len(raw) > 64*1024 {
+	if len(decoded) > maxBytes {
+		return repoFile{Found: true, IsFile: true, SHA: payload.SHA, TooLarge: true}, nil
+	}
+	return repoFile{Found: true, IsFile: true, Raw: decoded, SHA: payload.SHA}, nil
+}
+
+func (s *Service) getRepoConfig(ctx context.Context, app App, installationID int64, owner, repo, ref string) (RepoConfig, error) {
+	file, err := s.getRepoFile(ctx, app, installationID, owner, repo, "tinycloud.json", ref, 64*1024)
+	if err != nil {
+		return RepoConfig{}, err
+	}
+	if !file.Found {
+		return RepoConfig{Found: false}, nil
+	}
+	if !file.IsFile || file.TooLarge || len(file.Raw) == 0 {
 		return RepoConfig{Found: true}, nil
 	}
 	var object map[string]any
-	if err := json.Unmarshal(raw, &object); err != nil {
+	if err := json.Unmarshal(file.Raw, &object); err != nil || object == nil {
 		return RepoConfig{Found: true}, nil
 	}
-	sha := payload.SHA
+	sha := file.SHA
 	if sha == "" {
-		sum := sha256.Sum256(raw)
+		sum := sha256.Sum256(file.Raw)
 		sha = hex.EncodeToString(sum[:])
 	}
-	return RepoConfig{Found: true, Config: json.RawMessage(raw), SHA: sha}, nil
+	return RepoConfig{
+		Found:  true,
+		Config: append(json.RawMessage(nil), file.Raw...),
+		SHA:    sha,
+	}, nil
+}
+
+type createFileResult struct {
+	CommitSHA  string
+	ContentSHA string
+}
+
+func (s *Service) createRepoFile(ctx context.Context, app App, installationID int64, owner, repo, filePath, branch string, raw []byte, message string) (createFileResult, error) {
+	token, err := s.installationToken(ctx, app, installationID)
+	if err != nil {
+		return createFileResult{}, err
+	}
+	body, err := json.Marshal(map[string]string{
+		"message": message,
+		"content": base64.StdEncoding.EncodeToString(raw),
+		"branch":  branch,
+	})
+	if err != nil {
+		return createFileResult{}, err
+	}
+	var payload struct {
+		Content struct {
+			SHA string `json:"sha"`
+		} `json:"content"`
+		Commit struct {
+			SHA string `json:"sha"`
+		} `json:"commit"`
+	}
+	_, err = s.apiRequest(ctx, http.MethodPut,
+		"/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo)+"/contents/"+escapeContentPath(filePath),
+		token, bytes.NewReader(body), &payload)
+	if err != nil {
+		return createFileResult{}, err
+	}
+	if payload.Commit.SHA == "" {
+		return createFileResult{}, fmt.Errorf("github returned an empty commit sha")
+	}
+	return createFileResult{CommitSHA: payload.Commit.SHA, ContentSHA: payload.Content.SHA}, nil
 }
 
 func (s *Service) listBranches(ctx context.Context, app App, installationID int64, owner, repo string) ([]Branch, error) {

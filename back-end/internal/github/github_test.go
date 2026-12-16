@@ -108,7 +108,7 @@ func TestBuildManifest(t *testing.T) {
 		t.Fatalf("unexpected callback_urls: %v", decoded["callback_urls"])
 	}
 	permissions, ok := decoded["default_permissions"].(map[string]any)
-	if !ok || permissions["statuses"] != "write" || permissions["contents"] != "read" {
+	if !ok || permissions["statuses"] != "write" || permissions["contents"] != "write" {
 		t.Fatalf("unexpected permissions: %v", decoded["default_permissions"])
 	}
 	events, ok := decoded["default_events"].([]any)
@@ -271,6 +271,74 @@ func TestGetRepoConfigMissingAndInvalid(t *testing.T) {
 				t.Fatalf("config present = %v, want %v", len(got.Config) > 0, test.wantConfig)
 			}
 		})
+	}
+}
+
+func TestCanWriteContents(t *testing.T) {
+	if !canWriteContents(App{Permissions: json.RawMessage(`{"contents":"write"}`)}) {
+		t.Fatal("expected contents write permission to be detected")
+	}
+	if canWriteContents(App{Permissions: json.RawMessage(`{"contents":"read"}`)}) {
+		t.Fatal("read-only contents permission must not allow writes")
+	}
+	if canWriteContents(App{Permissions: json.RawMessage(`not-json`)}) {
+		t.Fatal("invalid permissions must not allow writes")
+	}
+}
+
+func TestCreateRepoFileCreatesWithoutOverwriting(t *testing.T) {
+	var method, path, auth string
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method = r.Method
+		path = r.URL.Path
+		auth = r.Header.Get("Authorization")
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"content":{"sha":"cfg-sha"},"commit":{"sha":"commit-sha"}}`))
+	}))
+	defer server.Close()
+
+	service := &Service{
+		apiBase: server.URL,
+		http:    server.Client(),
+		tokens: map[int64]cachedToken{
+			11: {Token: "cached-token", ExpiresAt: time.Now().Add(time.Hour)},
+		},
+	}
+	raw := []byte(`{"version":2,"compose":"compose.yaml","services":{}}`)
+	result, err := service.createRepoFile(
+		context.Background(), App{}, 11, "acme", "demo", "tinycloud.json", "feature/x", raw, CommitConfigMessage,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if method != http.MethodPut {
+		t.Fatalf("method = %q, want PUT", method)
+	}
+	if path != "/repos/acme/demo/contents/tinycloud.json" {
+		t.Fatalf("path = %q", path)
+	}
+	if auth != "Bearer cached-token" {
+		t.Fatalf("authorization = %q", auth)
+	}
+	if body["message"] != CommitConfigMessage {
+		t.Fatalf("message = %v", body["message"])
+	}
+	if body["branch"] != "feature/x" {
+		t.Fatalf("branch = %v", body["branch"])
+	}
+	if _, hasSHA := body["sha"]; hasSHA {
+		t.Fatal("create must not send sha because that would overwrite an existing file")
+	}
+	decoded, err := base64.StdEncoding.DecodeString(body["content"].(string))
+	if err != nil || string(decoded) != string(raw) {
+		t.Fatalf("content mismatch: %q (%v)", decoded, err)
+	}
+	if result.CommitSHA != "commit-sha" || result.ContentSHA != "cfg-sha" {
+		t.Fatalf("unexpected result: %+v", result)
 	}
 }
 

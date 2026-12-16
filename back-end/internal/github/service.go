@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -98,8 +99,12 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	st.App = &app
 
 	var permissions map[string]string
-	if err := json.Unmarshal(app.Permissions, &permissions); err != nil || permissions["statuses"] != "write" {
+	permissionsErr := json.Unmarshal(app.Permissions, &permissions)
+	if permissionsErr != nil || permissions["statuses"] != "write" {
 		st.Warnings = append(st.Warnings, "The GitHub App cannot publish commit statuses. Set the Commit statuses repository permission to Read and write.")
+	}
+	if permissionsErr != nil || permissions["contents"] != "write" {
+		st.Warnings = append(st.Warnings, "The GitHub App cannot commit tinycloud.json. Set the Contents repository permission to Read and write on GitHub and approve the update, or copy or download the generated file from the UI.")
 	}
 
 	installs, err := s.store.ListInstallations(ctx)
@@ -251,7 +256,7 @@ func (s *Service) CompleteManifest(ctx context.Context, code, state string) (App
 	}
 	permissions := conv.Permissions
 	if len(permissions) == 0 {
-		permissions = map[string]string{"statuses": "write", "contents": "read", "metadata": "read"}
+		permissions = map[string]string{"statuses": "write", "contents": "write", "metadata": "read"}
 	}
 	events := conv.Events
 	if len(events) == 0 {
@@ -368,28 +373,36 @@ func (s *Service) ListUserInstallations(ctx context.Context, userID string) ([]I
 	return s.store.ListUserInstallations(ctx, userID)
 }
 
-func (s *Service) ListRepos(ctx context.Context, userID string, installationID int64) ([]Repo, error) {
+func canWriteContents(app App) bool {
+	var permissions map[string]string
+	if err := json.Unmarshal(app.Permissions, &permissions); err != nil {
+		return false
+	}
+	return permissions["contents"] == "write"
+}
+
+func (s *Service) ListRepos(ctx context.Context, userID string, installationID int64) (RepoList, error) {
 	owned, err := s.store.UserOwnsInstallation(ctx, userID, installationID)
 	if err != nil {
-		return nil, err
+		return RepoList{}, err
 	}
 	if !owned {
-		return nil, ErrNotFound
+		return RepoList{}, ErrNotFound
 	}
 	inst, err := s.store.GetInstallation(ctx, installationID)
 	if err != nil {
-		return nil, err
+		return RepoList{}, err
 	}
 	if !inst.Available() {
-		return nil, ErrInstallationUnavailable
+		return RepoList{}, ErrInstallationUnavailable
 	}
 	app, err := s.app(ctx)
 	if err != nil {
-		return nil, err
+		return RepoList{}, err
 	}
 	repos, selection, err := s.listInstallationRepos(ctx, app, installationID)
 	if err != nil {
-		return nil, err
+		return RepoList{}, err
 	}
 	if selection != "" {
 		_ = s.store.UpdateInstallationSelection(ctx, installationID, selection)
@@ -397,7 +410,7 @@ func (s *Service) ListRepos(ctx context.Context, userID string, installationID i
 
 	cached, err := s.store.ListRepoCache(ctx, installationID)
 	if err != nil {
-		return nil, err
+		return RepoList{}, err
 	}
 	cacheByID := make(map[int64]RepoCache, len(cached))
 	for _, c := range cached {
@@ -408,7 +421,7 @@ func (s *Service) ListRepos(ctx context.Context, userID string, installationID i
 		liveIDs = append(liveIDs, r.RepoID)
 	}
 	if err := s.store.DeleteRepoCacheExcept(ctx, installationID, liveIDs); err != nil {
-		return nil, err
+		return RepoList{}, err
 	}
 
 	stale := make([]Repo, 0)
@@ -460,15 +473,42 @@ func (s *Service) ListRepos(ctx context.Context, userID string, installationID i
 						firstErr = err
 					}
 					mu.Unlock()
+					return
 				}
+				mu.Lock()
+				cacheByID[r.RepoID] = c
+				mu.Unlock()
 			}()
 		}
 		wg.Wait()
 		if firstErr != nil {
-			return nil, firstErr
+			return RepoList{}, firstErr
 		}
 	}
-	return s.store.EligibleRepos(ctx, installationID, time.Now().Add(-configFreshFor))
+
+	out := make([]Repo, 0, len(repos))
+	for _, r := range repos {
+		repo := Repo{
+			RepoID:        r.RepoID,
+			FullName:      r.FullName,
+			Private:       r.Private,
+			DefaultBranch: r.DefaultBranch,
+			ConfigStatus:  RepoConfigMissing,
+		}
+		if c, ok := cacheByID[r.RepoID]; ok && c.HasJSON {
+			if repoConfigUsable(c.Config) {
+				repo.ConfigStatus = RepoConfigReady
+				repo.Config = c.Config
+			} else {
+				repo.ConfigStatus = RepoConfigInvalid
+			}
+		}
+		out = append(out, repo)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].FullName) < strings.ToLower(out[j].FullName)
+	})
+	return RepoList{Repositories: out, CanWriteContents: canWriteContents(app)}, nil
 }
 
 // repoCacheStale reports whether a cached config check must be repeated.
@@ -476,10 +516,18 @@ func (s *Service) ListRepos(ctx context.Context, userID string, installationID i
 // are rechecked sooner so a newly added tinycloud.json appears quickly.
 func repoCacheStale(c RepoCache, now time.Time) bool {
 	freshFor := configFreshFor
-	if !c.HasJSON || len(c.Config) == 0 {
+	if !c.HasJSON || !repoConfigUsable(c.Config) {
 		freshFor = configMissingFreshFor
 	}
 	return now.Sub(c.CheckedAt) >= freshFor
+}
+
+func repoConfigUsable(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var object map[string]any
+	return json.Unmarshal(raw, &object) == nil && object != nil
 }
 
 func (s *Service) ListBranches(ctx context.Context, userID string, installationID int64, owner, repo string) ([]Branch, error) {
@@ -570,12 +618,12 @@ func (s *Service) LinkProject(ctx context.Context, projectID, userID string, ins
 	}
 
 	existing, err := s.store.ProjectSource(ctx, projectID)
-	if err == nil {
-		if existing.RepoID == meta.ID && existing.Branch == branch {
-			return existing, nil
-		}
-	} else if !errors.Is(err, ErrNotFound) {
+	if err != nil && !errors.Is(err, ErrNotFound) {
 		return ProjectSource{}, err
+	}
+	sameSource := err == nil && existing.RepoID == meta.ID && existing.Branch == branch
+	if sameSource && existing.Status == "active" && existing.ConfigSHA == cfg.SHA {
+		return existing, nil
 	}
 	duplicate, err := s.store.SourceExistsForRepoBranch(ctx, meta.ID, branch, projectID)
 	if err != nil {
@@ -594,6 +642,9 @@ func (s *Service) LinkProject(ctx context.Context, projectID, userID string, ins
 		Config:         cfg.Config,
 		ConfigSHA:      cfg.SHA,
 		CreatedBy:      &userID,
+	}
+	if sameSource && existing.CreatedBy != nil {
+		src.CreatedBy = existing.CreatedBy
 	}
 	if err := s.store.UpsertProjectSource(ctx, src); err != nil {
 		return ProjectSource{}, err
@@ -733,7 +784,7 @@ func buildManifest(name, publicURL string, public bool) appManifest {
 		RedirectURL:           base + "/api/github/manifest/callback",
 		CallbackURLs:          []string{base + "/api/github/callback"},
 		Public:                public,
-		DefaultPermissions:    map[string]string{"statuses": "write", "contents": "read", "metadata": "read"},
+		DefaultPermissions:    map[string]string{"statuses": "write", "contents": "write", "metadata": "read"},
 		DefaultEvents:         defaultEvents(),
 		RequestOAuthOnInstall: true,
 	}
