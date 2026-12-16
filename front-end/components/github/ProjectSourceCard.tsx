@@ -48,7 +48,7 @@ const STATUS_ACTIONS: Partial<Record<ProjectSourceStatus, string>> = {
   suspended_install: "Re-grant the GitHub App installation, then link the repository again.",
   repo_removed: "The repository was removed or access was revoked. Unlink it and choose another repository.",
   branch_gone: "The tracked branch no longer exists. Unlink it and choose another branch.",
-  needs_reconnect: "The tinycloud.json file is missing or invalid on this branch. Fix it or choose another branch.",
+  needs_reconnect: "The tinycloud.json file is missing or invalid on this branch. Generate a config from the Compose file or choose another branch.",
 };
 
 function formatDate(value?: string) {
@@ -103,8 +103,8 @@ export function ProjectSourceCard({
               Repository
             </CardTitle>
             <CardDescription>
-              The GitHub source linked to this project. Only repositories with tinycloud.json are
-              accepted.
+              The GitHub source linked to this project. Link a repository with an existing
+              tinycloud.json, or generate one from its Docker Compose file.
             </CardDescription>
           </div>
           {canManage && source && (
@@ -130,7 +130,8 @@ export function ProjectSourceCard({
             <div className="space-y-1">
               <p className="text-sm font-medium">No repository linked</p>
               <p className="text-xs text-muted-foreground">
-                Link a repository to make this project deployable in a future release.
+                Link a repository with a Docker Compose file. If it has no tinycloud.json yet,
+                TinyCloud can generate one from the Compose services.
               </p>
             </div>
             {canManage ? (
