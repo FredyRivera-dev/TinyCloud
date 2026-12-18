@@ -91,20 +91,66 @@ function textResponse(
   });
 }
 
-function installerHelp(origin: string): string {
+export function parseLatestReleaseLocation(location: string | null): string | null {
+  if (!location) return null;
+  let pathname: string;
+  try {
+    pathname = new URL(location, "https://github.com").pathname;
+  } catch {
+    return null;
+  }
+  const marker = "/releases/tag/";
+  const index = pathname.lastIndexOf(marker);
+  if (index === -1) return null;
+  let rawTag: string;
+  try {
+    rawTag = decodeURIComponent(pathname.slice(index + marker.length)).replace(
+      /\/$/,
+      "",
+    );
+  } catch {
+    return null;
+  }
+  if (rawTag === "" || rawTag.includes("/")) return null;
+  const version = rawTag.startsWith("v") ? rawTag.slice(1) : rawTag;
+  return RELEASE_VERSION_PATTERN.test(version) ? version : null;
+}
+
+export async function latestReleaseVersion(
+  repo: string,
+  fetcher: typeof fetch = fetch,
+): Promise<string | null> {
+  try {
+    const response = await fetcher(
+      `https://github.com/${repo}/releases/latest`,
+      {
+        method: "HEAD",
+        redirect: "manual",
+        headers: { "User-Agent": "TinyCloud-Installer-Worker" },
+      },
+    );
+    return parseLatestReleaseLocation(response.headers.get("Location"));
+  } catch {
+    return null;
+  }
+}
+
+export function installerHelp(origin: string, version: string | null): string {
+  const exampleVersion = version ?? "latest";
+  const pinExample = version ? `v=${version}` : "v=X.Y.Z";
   return [
     "TinyCloud installers",
     "",
     "Full server install (Linux, Docker required):",
     `  curl -fsSL ${origin}/installer/full | bash`,
-    `  curl -fsSL ${origin}/installer/full?v=1.2.3 | bash`,
+    `  curl -fsSL ${origin}/installer/full?v=${exampleVersion} | bash`,
     "",
     "CLI install for developers (Node.js 20+ required):",
     `  curl -fsSL ${origin}/installer/cli | bash`,
-    `  curl -fsSL ${origin}/installer/cli?v=1.2.3 | bash`,
+    `  curl -fsSL ${origin}/installer/cli?v=${exampleVersion} | bash`,
     "",
     "Versions: omit v for the latest release, use v=main for the development",
-    "branch, or pin an exact release with v=1.2.3.",
+    `branch, or pin an exact release with ${pinExample}.`,
     "",
   ].join("\n");
 }
@@ -128,17 +174,22 @@ export default {
       return textResponse("ok\n", 200);
     }
 
+    const repo = env.GITHUB_REPO?.trim() || DEFAULT_REPO;
+
     const kind = parseInstallerPath(url.pathname);
     if (!kind) {
       if (url.pathname === "/" || url.pathname === "/installer") {
-        return textResponse(installerHelp(url.origin), 200, {
+        if (!REPO_PATTERN.test(repo)) {
+          return textResponse("Installer misconfigured\n", 500);
+        }
+        const version = await latestReleaseVersion(repo);
+        return textResponse(installerHelp(url.origin, version), 200, {
           "Cache-Control": "public, max-age=60",
         });
       }
       return textResponse("Not found\n", 404);
     }
 
-    const repo = env.GITHUB_REPO?.trim() || DEFAULT_REPO;
     if (!REPO_PATTERN.test(repo)) {
       return textResponse("Installer misconfigured\n", 500);
     }

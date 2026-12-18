@@ -274,6 +274,10 @@ The live public route is the dedicated subdomain
 `wrangler.jsonc`. It cannot collide with the TinyCloud web app or its
 tunnel. Keep that route when redeploying from this monorepo.
 
+The root help page resolves the latest GitHub release tag and uses that
+version in the pinned install examples. If GitHub cannot be reached, it
+falls back to the canonical `?v=latest` URLs so the page stays usable.
+
 The Cache API only takes effect behind a custom domain or route. On
 `*.workers.dev` every request proxies to GitHub, which is still correct and
 still free at installer traffic levels.
