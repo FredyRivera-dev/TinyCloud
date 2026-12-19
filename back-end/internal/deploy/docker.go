@@ -465,6 +465,24 @@ func parseDockerLabels(raw string) map[string]string {
 	return out
 }
 
+// dockerPruneUntil keeps a week of unused images and build cache. Recent
+// layers stay available for rollbacks and quick rebuilds.
+const dockerPruneUntil = "168h"
+
+// PruneDanglingImages removes untagged images older than the retention
+// window. It never passes --all, so images referenced by containers,
+// including the previous deployment kept for rollback, are never removed.
+func (d *Docker) PruneDanglingImages(ctx context.Context) error {
+	_, err := d.runner().Run(ctx, "", "docker", "image", "prune", "-f", "--filter", "until="+dockerPruneUntil)
+	return err
+}
+
+// PruneBuildCache removes build cache older than the retention window.
+func (d *Docker) PruneBuildCache(ctx context.Context) error {
+	_, err := d.runner().Run(ctx, "", "docker", "builder", "prune", "-f", "--filter", "until="+dockerPruneUntil)
+	return err
+}
+
 func (d *Docker) ImageExists(ctx context.Context, reference string) bool {
 	_, err := d.runner().Run(ctx, "", "docker", "image", "inspect", reference)
 	return err == nil

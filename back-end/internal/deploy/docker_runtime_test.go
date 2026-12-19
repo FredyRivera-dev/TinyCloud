@@ -217,6 +217,47 @@ func TestTeardownKeepsContainersWhenRouteRemovalFails(t *testing.T) {
 	}
 }
 
+func TestPruneReclaimsOnlyOldDanglingImagesAndBuildCache(t *testing.T) {
+	runner := &recordingRunner{}
+	docker := &Docker{Runner: runner}
+	if err := docker.PruneDanglingImages(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := docker.PruneBuildCache(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"docker image prune -f --filter until=168h",
+		"docker builder prune -f --filter until=168h",
+	} {
+		if !runner.has(want) {
+			t.Fatalf("missing %q in %v", want, runner.calls)
+		}
+	}
+	for _, call := range runner.calls {
+		if strings.Contains(call, "image prune") && strings.Contains(call, "--all") {
+			t.Fatalf("image prune must never use --all: %v", runner.calls)
+		}
+		if strings.Contains(call, "volume prune") {
+			t.Fatalf("volumes must never be pruned: %v", runner.calls)
+		}
+	}
+}
+
+func TestPipelinePruneDockerLogsFailuresWithoutStopping(t *testing.T) {
+	runner := &recordingRunner{respond: func(args []string) ([]byte, error) {
+		if len(args) > 0 && args[0] == "builder" {
+			return nil, errors.New("builder prune failed")
+		}
+		return nil, nil
+	}}
+	p := newTestPipeline(runner, "http://unused")
+	p.pruneDocker(context.Background())
+	if !runner.has("docker image prune -f --filter until=168h") || !runner.has("docker builder prune -f --filter until=168h") {
+		t.Fatalf("both prune commands must run: %v", runner.calls)
+	}
+}
+
 func TestApplyCommandRejectsUnknownAction(t *testing.T) {
 	p := newTestPipeline(&recordingRunner{}, "http://unused")
 	if err := p.applyCommand(context.Background(), deployments.Command{Action: "explode"}); err == nil {

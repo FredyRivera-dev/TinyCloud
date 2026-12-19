@@ -325,6 +325,67 @@ func TestNormalizeRejectsHostPathVolumes(t *testing.T) {
 	}
 }
 
+func TestCompareNotesDeclarativeStorageAndVolumePolicies(t *testing.T) {
+	cfg := mustConfig(t, validConfig)
+	web := cfg.Services["web"]
+	web.Resources.Storage = "1GiB"
+	cfg.Services["web"] = web
+
+	// No baseline: a first deployment must still say that storage and volume
+	// policies are recorded but not enforced.
+	plan := Compare(cfg, PlanFromCompose(map[string]any{
+		"services": map[string]any{
+			"web": map[string]any{"image": "nginx"},
+			"db":  map[string]any{"image": "postgres:17"},
+		},
+	}, cfg), Baseline{})
+	if plan.Blocked || plan.RequiresConfirmation {
+		t.Fatalf("declarative policies must not block or require confirmation: %+v", plan)
+	}
+	notes := strings.Join(plan.Notes, "\n")
+	for _, want := range []string{
+		"Service web requests resources.storage 1GiB",
+		"does not enforce disk quotas",
+		"Service db declares a size policy of 1GB for volume data",
+		"does not enforce volume size limits",
+		"Backups are requested but TinyCloud does not run them",
+	} {
+		if !strings.Contains(notes, want) {
+			t.Fatalf("plan notes %q do not contain %q", notes, want)
+		}
+	}
+}
+
+func TestNormalizeAppliesCPUAndMemoryButNotStorage(t *testing.T) {
+	root := t.TempDir()
+	cfg := mustConfig(t, validConfig)
+	web := cfg.Services["web"]
+	web.Resources.Storage = "1GiB"
+	cfg.Services["web"] = web
+	resolved := &ResolvedCompose{
+		ComposePath: filepath.Join(root, "docker-compose.yml"),
+		Model: map[string]any{
+			"services": map[string]any{
+				"web": map[string]any{"image": "nginx"},
+				"db":  map[string]any{"image": "postgres:17"},
+			},
+		},
+	}
+	normalized, err := Normalize(context.Background(), root, "project-id", "demo", "deployment-id", "abc", cfg, resolved, nil)
+	if err != nil {
+		t.Fatalf("normalize failed: %v", err)
+	}
+	webModel := normalized.Model["services"].(map[string]any)["web"].(map[string]any)
+	if webModel["cpus"] != "0.5" || webModel["mem_limit"] != "256MB" {
+		t.Fatalf("cpu and memory limits were not applied: %+v", webModel)
+	}
+	for _, key := range []string{"storage", "storage_opt", "disk_quota"} {
+		if _, exists := webModel[key]; exists {
+			t.Fatalf("storage policy must not be applied as %s: %+v", key, webModel)
+		}
+	}
+}
+
 func TestRequiredEnvNamesDiscoversValuesWithoutReadingThem(t *testing.T) {
 	root := t.TempDir()
 	compose := filepath.Join(root, "docker-compose.yml")

@@ -90,7 +90,7 @@ func (s *Server) requireDeployer(next http.HandlerFunc) http.HandlerFunc {
 // slow query is cancelled and its pooled connection is returned promptly.
 func (s *Server) timeout(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/events") {
+		if s.isEventStreamRequest(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -108,6 +108,26 @@ func (s *Server) timeout(next http.Handler) http.Handler {
 		defer cancel()
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// eventStreamRoutes mirrors the Server-Sent Events registrations in routes().
+// They stay open until the client disconnects or the handler's lifetime ends,
+// so they must not inherit the normal request timeout.
+var eventStreamRoutes = map[string]bool{
+	"GET /deployments/{id}/events":     true,
+	"GET /deployments/{id}/build-logs": true,
+	"GET /projects/{id}/logs/stream":   true,
+}
+
+// isEventStreamRequest matches the request against the actual ServeMux
+// pattern instead of a loose path suffix, so only the streaming routes are
+// exempt (a path that merely ends in /events is not).
+func (s *Server) isEventStreamRequest(r *http.Request) bool {
+	if s.mux == nil {
+		return false
+	}
+	_, pattern := s.mux.Handler(r)
+	return eventStreamRoutes[pattern]
 }
 
 func (s *Server) cors(next http.Handler) http.Handler {
@@ -155,6 +175,14 @@ func (w *statusWriter) Write(p []byte) (int, error) {
 	n, err := w.ResponseWriter.Write(p)
 	w.bytes += n
 	return n, err
+}
+
+// Flush keeps streaming handlers working through the logging wrapper: they
+// assert http.Flusher on the ResponseWriter they receive.
+func (w *statusWriter) Flush() {
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
 }
 
 func (s *Server) requestLogger(next http.Handler) http.Handler {

@@ -260,6 +260,29 @@ export async function getSetupStatus(): Promise<{ needs_setup: boolean }> {
   return (await res.json()) as { needs_setup: boolean };
 }
 
+export type VersionInfo = {
+  current: string;
+  latest?: string;
+  update_available: boolean;
+  update_command?: string;
+  cli_command?: string;
+  release_url?: string;
+  checked: boolean;
+  checked_at?: string;
+};
+
+/**
+ * Authenticated: the running release and, when the installer Worker is
+ * reachable, the latest published one. Informational only.
+ */
+export async function getVersionInfo(): Promise<VersionInfo> {
+  return apiFetch<VersionInfo>(
+    "/system/version",
+    { headers: authHeaders(), cache: "no-store" },
+    "Failed to check for updates",
+  );
+}
+
 /** Creates the initial administrator and returns an authenticated session. */
 export async function completeSetup(
   params: SetupPayload,

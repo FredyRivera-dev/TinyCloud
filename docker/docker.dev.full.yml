@@ -5,12 +5,37 @@ services:
     image: postgres:17-alpine
     container_name: tinycloud-dev-full-db
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     labels:
       tinycloud.infra: "true"
     environment:
       POSTGRES_USER: tinycloud
       POSTGRES_PASSWORD: tinycloud
       POSTGRES_DB: tinycloud
+    # Conservative tuning for a small host. Every value is a normal
+    # postgresql.conf setting applied with -c, so no restart loop is needed.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - effective_cache_size=768MB
+      - -c
+      - work_mem=16MB
+      - -c
+      - maintenance_work_mem=128MB
+      - -c
+      - max_connections=100
+      - -c
+      - wal_compression=on
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - random_page_cost=1.1
     volumes:
       - tinycloud-dev-full-db-data:/var/lib/postgresql/data
     healthcheck:
@@ -26,6 +51,11 @@ services:
       target: api
     container_name: tinycloud-dev-api
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     labels:
       tinycloud.infra: "true"
     environment:
@@ -38,6 +68,8 @@ services:
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_DISPLAY_NAME: ${ADMIN_DISPLAY_NAME:-TinyCloud Admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      TINYCLOUD_VERSION: ${TINYCLOUD_VERSION:-dev}
+      TINYCLOUD_INSTALLER_URL: ${TINYCLOUD_INSTALLER_URL:-https://installer.tinycloudapp.online}
       STATS_INTERVAL: ${STATS_INTERVAL:-60s}
       STATS_RETENTION_DAYS: ${STATS_RETENTION_DAYS:-90}
       # Host metrics: the real /proc and / are mounted read-only below.
@@ -78,6 +110,11 @@ services:
       target: deployer
     container_name: tinycloud-dev-deployer
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     labels:
       tinycloud.infra: "true"
     environment:
@@ -119,6 +156,11 @@ services:
         API_PROXY_TARGET: http://api:5950
     container_name: tinycloud-dev-web
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     labels:
       tinycloud.infra: "true"
     environment:

@@ -40,15 +40,14 @@ func (s *Server) handleDeploymentEvents(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	controller := http.NewResponseController(w)
-	_ = controller.SetWriteDeadline(time.Time{})
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache, no-transform")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	_, _ = fmt.Fprint(w, ": connected\n\n")
-	flusher.Flush()
+	ctx, release, ok := s.beginEventStream(w, r)
+	if !ok {
+		return
+	}
+	defer release()
+	r = r.WithContext(ctx)
+
+	startEventStream(w, flusher)
 
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()

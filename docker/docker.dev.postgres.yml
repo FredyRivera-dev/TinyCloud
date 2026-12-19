@@ -9,6 +9,26 @@ services:
       POSTGRES_USER: tinycloud
       POSTGRES_PASSWORD: tinycloud
       POSTGRES_DB: tinycloud
+    # Conservative tuning for a small host. Every value is a normal
+    # postgresql.conf setting applied with -c, so no restart loop is needed.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - effective_cache_size=768MB
+      - -c
+      - work_mem=16MB
+      - -c
+      - maintenance_work_mem=128MB
+      - -c
+      - max_connections=100
+      - -c
+      - wal_compression=on
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - random_page_cost=1.1
     ports:
       # 5433 avoids clashing with a local Postgres on 5432.
       - "127.0.0.1:5433:5432"

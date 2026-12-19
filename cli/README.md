@@ -288,7 +288,7 @@ Writing `expose` in a database service is rejected with an error that points to 
 - Services with `build:` are built with `docker compose build` before they start. The build context and Dockerfile must stay inside the repository. `tinycloud validate` checks both.
 - No host ports are used for public access. `ports:` is ignored by TinyCloud. `expose` is the only public route and it goes through the Cloudflare tunnel. Database ports are rejected because databases stay internal.
 - Environment values are defined in the TinyCloud UI, not in `tinycloud.json`. `tinycloud env` lists the names the compose file needs, including `${VAR}` references, pass-through names, `.env` and `env_file` entries.
-- Named volumes without `driver_opts` are the only persistent volumes with size and backup policy. Bind mounts, anonymous volumes, external volumes, custom volume drivers and `driver_opts` host paths are rejected by `tinycloud validate` and by the deployer. A volume with `driver_opts` using `type: none`, `o: bind` and `device:` is a host bind mount even when it has a volume name.
+- Named volumes without `driver_opts` are the only persistent volumes that can carry a declarative size and backup policy. TinyCloud records those policies but does not enforce size limits or run backups. Bind mounts, anonymous volumes, external volumes, custom volume drivers and `driver_opts` host paths are rejected by `tinycloud validate` and by the deployer. A volume with `driver_opts` using `type: none`, `o: bind` and `device:` is a host bind mount even when it has a volume name.
 - Services that disable restart are flagged as one-shot. The deployer must check the exit code of migrations and jobs separately.
 - `tinycloud.json` does not control the GitHub trigger, the build host or the tunnel. It only describes the services and their policies.
 
@@ -348,7 +348,7 @@ The wizard prefills these values from `deploy.resources.limits.cpus`, `deploy.re
 | Field | Type | Default | Description |
 | ----- | ---- | ------- | ----------- |
 | `size` | string | required | Volume size, for example `10GiB` |
-| `backup` | boolean | `false` | Whether TinyCloud should back up this volume |
+| `backup` | boolean | `false` | Declarative backup policy. TinyCloud records it but does not back up the volume; keep your own backups |
 
 Only named volumes declared in the compose file belong here. Keys must be top-level volume names, and the service must mount them. Bind mounts, anonymous volumes and paths are not named volumes.
 

@@ -232,8 +232,15 @@ GET /installer/full?v=latest|main|X.Y.Z
 GET /installer/full.sh?v=...
 GET /installer/cli?v=latest|main|X.Y.Z
 GET /installer/cli.sh?v=...
+GET /releases/latest
 GET /healthz
 ```
+
+`/releases/latest` returns public JSON release metadata: the latest version,
+its tag and release URL, the installer URLs and the commands to update the
+server or the CLI. It is intentionally unauthenticated, since it only exposes
+public release information, and it is cached for five minutes. The TinyCloud
+API proxies it for the web UI's update notice.
 
 Mapping:
 
@@ -312,6 +319,11 @@ is exactly what `?v=main` is for.
 
 Update by rerunning the full installer or `tinycloud server update`. The
 `.env`, Docker volumes and previous source tree are preserved.
+
+The web UI compares the version written by the installer with the latest
+release published by the installer Worker and shows a notice with the update
+command. That notice is informational only: TinyCloud never updates itself,
+and an offline server simply shows no notice.
 
 Rolling back the source to an older release is possible by rerunning the
 installer with that version, but database migrations are forward only. An

@@ -836,17 +836,26 @@ type repoRef struct {
 	FullName string `json:"full_name"`
 }
 
-func (s *Service) HandleWebhook(ctx context.Context, event, deliveryID, signature string, body []byte) error {
+// WebhookResult tells the HTTP handler whether a delivery still needs work.
+// Push deliveries stay pending until the deployment is queued, so a failed
+// enqueue can be retried by GitHub instead of being lost.
+type WebhookResult struct {
+	DeliveryID string
+	Duplicate  bool
+	Pending    bool
+}
+
+func (s *Service) HandleWebhook(ctx context.Context, event, deliveryID, signature string, body []byte) (WebhookResult, error) {
 	app, err := s.app(ctx)
 	if err != nil {
-		return err
+		return WebhookResult{}, err
 	}
 	if !verifySignature(app.webhookSecret, body, signature) {
-		return ErrInvalidSignature
+		return WebhookResult{}, ErrInvalidSignature
 	}
 	var payload webhookPayload
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return fmt.Errorf("decode webhook: %w", err)
+		return WebhookResult{}, fmt.Errorf("decode webhook: %w", err)
 	}
 	delivery := Delivery{
 		DeliveryID: deliveryID,
@@ -864,10 +873,10 @@ func (s *Service) HandleWebhook(ctx context.Context, event, deliveryID, signatur
 	}
 	inserted, err := s.store.RecordDelivery(ctx, delivery)
 	if err != nil {
-		return err
+		return WebhookResult{}, err
 	}
 	if !inserted {
-		return nil
+		return WebhookResult{DeliveryID: deliveryID, Duplicate: true}, nil
 	}
 	// GitHub's initial ping can arrive before the manifest callback has stored
 	// the app, so waiting only for "ping" leaves the UI stuck on "waiting for
@@ -878,10 +887,27 @@ func (s *Service) HandleWebhook(ctx context.Context, event, deliveryID, signatur
 	}
 	if err := s.processWebhook(ctx, event, payload); err != nil {
 		_ = s.store.DeleteDelivery(ctx, deliveryID)
-		return err
+		return WebhookResult{}, err
 	}
-	_ = s.store.SetDeliveryStatus(ctx, deliveryID, "processed")
-	return nil
+	if event == "push" && payload.Repository != nil && strings.HasPrefix(payload.Ref, "refs/heads/") {
+		// The handler completes the delivery after queueing the deployment.
+		return WebhookResult{DeliveryID: deliveryID, Pending: true}, nil
+	}
+	if err := s.store.SetDeliveryStatus(ctx, deliveryID, "processed"); err != nil {
+		return WebhookResult{}, err
+	}
+	return WebhookResult{DeliveryID: deliveryID}, nil
+}
+
+// CompleteDelivery marks a webhook delivery as fully processed.
+func (s *Service) CompleteDelivery(ctx context.Context, deliveryID string) error {
+	return s.store.SetDeliveryStatus(ctx, deliveryID, "processed")
+}
+
+// AbandonDelivery removes a delivery that could not be processed so GitHub
+// can retry it.
+func (s *Service) AbandonDelivery(ctx context.Context, deliveryID string) error {
+	return s.store.DeleteDelivery(ctx, deliveryID)
 }
 
 func (s *Service) processWebhook(ctx context.Context, event string, payload webhookPayload) error {

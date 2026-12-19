@@ -218,6 +218,8 @@ func (s *Server) handleConfirmDeployment(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusConflict, "conflict", "This deployment is not waiting for confirmation")
 		case errors.Is(err, deployments.ErrConfirmation):
 			writeError(w, http.StatusForbidden, "invalid_confirmation", "The confirmation token does not match this deployment plan")
+		case errors.Is(err, deployments.ErrCancelRequested):
+			writeError(w, http.StatusConflict, "conflict", "This deployment was cancelled")
 		default:
 			s.writeDeploymentError(w, err)
 		}

@@ -56,8 +56,14 @@ func (s *Server) handleInternalDeploymentSource(w http.ResponseWriter, r *http.R
 }
 
 func (s *Server) handleInternalDeploymentEnv(w http.ResponseWriter, r *http.Request) {
-	deployment, ok := s.loadInternalDeployment(w, r)
+	deployment, ok := s.loadInternalDeploymentRecord(w, r)
 	if !ok {
+		return
+	}
+	// A deployment whose lease expired is already failed but the deployer
+	// still needs its environment to restore the previous containers.
+	if deployment.Status != deployments.StatusRunning && deployment.Phase != "lease" {
+		writeError(w, http.StatusConflict, "conflict", "Deployment is not running")
 		return
 	}
 	bundle, err := s.deploymentEnv(r, deployment)

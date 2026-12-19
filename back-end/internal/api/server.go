@@ -15,6 +15,7 @@ import (
 	"tinycloud/backend/internal/hoststats"
 	"tinycloud/backend/internal/projects"
 	"tinycloud/backend/internal/secrets"
+	"tinycloud/backend/internal/updates"
 	"tinycloud/backend/internal/users"
 )
 
@@ -30,6 +31,9 @@ type Server struct {
 	dbJobs      *dbstudio.Store
 	cipher      *secrets.Cipher
 	auth        *auth.Manager
+	authLimiter *rateLimiter
+	updates     *updates.Service
+	sseSlots    chan struct{}
 	logger      *slog.Logger
 	mux         *http.ServeMux
 }
@@ -60,6 +64,9 @@ func New(
 		dbJobs:      dbJobStore,
 		cipher:      cipher,
 		auth:        authManager,
+		authLimiter: newRateLimiter(),
+		updates:     updates.New(cfg.Version, cfg.InstallerURL),
+		sseSlots:    make(chan struct{}, maxConcurrentEventStreams),
 		logger:      logger,
 	}
 	s.routes()
@@ -70,6 +77,7 @@ func (s *Server) routes() {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.Handle("GET /system/version", s.requireAuth(http.HandlerFunc(s.handleSystemVersion)))
 
 	mux.HandleFunc("POST /auth/login", s.handleLogin)
 	mux.HandleFunc("GET /setup/status", s.handleSetupStatus)

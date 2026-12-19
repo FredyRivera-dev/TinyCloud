@@ -59,8 +59,6 @@ func (s *Service) ApplyProjectRoutes(ctx context.Context, projectID, deploymentI
 	if !projectRouteSlug.MatchString(projectSlug) {
 		return nil, fmt.Errorf("%w: invalid project slug", ErrInvalidRoute)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	accounts, err := s.store.List(ctx)
 	if err != nil {
@@ -123,21 +121,15 @@ func (s *Service) ApplyProjectRoutes(ctx context.Context, projectID, deploymentI
 	}
 
 	for accountID := range affected {
-		account, err := s.store.AccountByID(ctx, accountID)
-		if err != nil {
-			return nil, err
-		}
-		token, err := s.decrypt(account.APITokenEnc)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := s.syncAccount(ctx, account, token); err != nil {
+		if err := s.syncAccountByID(ctx, accountID); err != nil {
 			return nil, err
 		}
 	}
 
 	for i := range applied {
-		_ = s.store.SetRouteState(ctx, applied[i].ID, "active")
+		if err := s.store.SetRouteState(ctx, applied[i].ID, "active"); err != nil {
+			return nil, err
+		}
 		if current, err := s.store.RouteByHostname(ctx, applied[i].Hostname); err == nil {
 			applied[i].DNSRecordID = current.DNSRecordID
 		}
@@ -165,41 +157,71 @@ func (s *Service) ApplyProjectRoutes(ctx context.Context, projectID, deploymentI
 		}
 	}
 	for accountID := range removeAccounts {
-		account, err := s.store.AccountByID(ctx, accountID)
-		if err != nil {
-			continue
+		if err := s.syncAccountByID(ctx, accountID); err != nil {
+			return nil, err
 		}
-		token, err := s.decrypt(account.APITokenEnc)
-		if err != nil {
-			continue
-		}
-		_, _ = s.syncAccount(ctx, account, token)
 	}
 	for _, route := range staleByID {
-		domain, err := s.store.DomainByID(ctx, route.DomainID)
-		if err == nil {
-			account, err := s.store.AccountByID(ctx, domain.AccountID)
-			if err == nil {
-				if token, err := s.decrypt(account.APITokenEnc); err == nil {
-					recordID := route.DNSRecordID
-					if recordID == "" {
-						if record, err := s.cf.FindDNSRecord(ctx, token, domain.ZoneID, route.Hostname); err == nil && record != nil {
-							recordID = record.ID
-						}
-					}
-					if recordID != "" {
-						_ = s.cf.DeleteDNSRecord(ctx, token, domain.ZoneID, recordID)
-					}
-				}
-			}
-		}
-		if err := s.store.DeleteRoute(ctx, route.ID); err != nil {
+		if err := s.removeRoute(ctx, route); err != nil {
 			return nil, err
 		}
 	}
 
 	s.invalidateUsage()
 	return applied, nil
+}
+
+// syncAccountByID serializes Cloudflare work for one account without holding
+// a global lock.
+func (s *Service) syncAccountByID(ctx context.Context, accountID string) error {
+	unlock := s.accountLocks.Lock(accountID)
+	defer unlock()
+	account, err := s.store.AccountByID(ctx, accountID)
+	if err != nil {
+		return err
+	}
+	token, err := s.decrypt(account.APITokenEnc)
+	if err != nil {
+		return err
+	}
+	_, err = s.syncAccount(ctx, account, token)
+	return err
+}
+
+// removeRoute deletes the DNS record of a stale route before its row. If
+// Cloudflare fails, the row stays in state removing so a later reconcile can
+// retry; deleting the row first would orphan the DNS record forever.
+func (s *Service) removeRoute(ctx context.Context, route Route) error {
+	domain, err := s.store.DomainByID(ctx, route.DomainID)
+	if err != nil {
+		return err
+	}
+	unlock := s.accountLocks.Lock(domain.AccountID)
+	defer unlock()
+	account, err := s.store.AccountByID(ctx, domain.AccountID)
+	if err != nil {
+		return err
+	}
+	token, err := s.decrypt(account.APITokenEnc)
+	if err != nil {
+		return err
+	}
+	recordID := route.DNSRecordID
+	if recordID == "" {
+		record, err := s.cf.FindDNSRecord(ctx, token, domain.ZoneID, route.Hostname)
+		if err != nil {
+			return err
+		}
+		if record != nil {
+			recordID = record.ID
+		}
+	}
+	if recordID != "" {
+		if err := s.cf.DeleteDNSRecord(ctx, token, domain.ZoneID, recordID); err != nil {
+			return err
+		}
+	}
+	return s.store.DeleteRoute(ctx, route.ID)
 }
 
 func appliedRoute(accountID string, route Route) AppliedRoute {
@@ -239,8 +261,6 @@ func findDomainForHostname(accounts []Account, hostname string) (Account, Domain
 // owns Cloudflare credentials; the deployer only receives a short-lived tunnel
 // token over the private control channel.
 func (s *Service) ConnectorBundles(ctx context.Context) ([]ConnectorBundle, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	accounts, err := s.store.List(ctx)
 	if err != nil {
 		return nil, err
@@ -250,56 +270,69 @@ func (s *Service) ConnectorBundles(ctx context.Context) ([]ConnectorBundle, erro
 		if len(account.Domains) == 0 {
 			continue
 		}
-		token, err := s.decrypt(account.APITokenEnc)
-		if err != nil {
-			s.logger.Warn("connector bundle skipped: could not decrypt Cloudflare token", "account_id", account.ID, "error", err)
-			continue
-		}
-		tunnelID := account.TunnelID
-		if tunnelID == "" {
-			tunnel, err := s.cf.EnsureTunnel(ctx, token, account.CFAccountID, s.tunnelName)
-			if err != nil {
-				s.logger.Warn("connector bundle skipped: could not ensure tunnel", "account_id", account.ID, "error", err)
-				continue
-			}
-			tunnelID = tunnel.ID
-			_ = s.store.UpdateAccountTunnel(ctx, account.ID, tunnel.ID, tunnel.Name)
-		}
-		tunnelToken, err := s.cf.TunnelToken(ctx, token, account.CFAccountID, tunnelID)
-		if err != nil {
-			s.logger.Warn("connector bundle skipped: could not mint tunnel token", "account_id", account.ID, "error", err)
-			continue
-		}
-		networks := []string{s.ingressNetwork}
-		if s.platformNetwork != "" {
-			networks = append(networks, s.platformNetwork)
-		}
-		slugs, err := s.store.ProjectSlugsForAccount(ctx, account.ID)
+		bundle, ok, err := s.connectorBundle(ctx, account)
 		if err != nil {
 			return nil, err
 		}
-		for _, slug := range slugs {
-			networks = append(networks, "tc-"+slug+"-net")
+		if ok {
+			out = append(out, bundle)
 		}
-		routes := make([]ConnectorRoute, 0)
-		for _, domain := range account.Domains {
-			for _, route := range domain.Routes {
-				if route.State == "removing" {
-					continue
-				}
-				routes = append(routes, ConnectorRoute{Hostname: route.Hostname, Target: route.Target})
-			}
-		}
-		out = append(out, ConnectorBundle{
-			AccountID:   account.ID,
-			CFAccountID: account.CFAccountID,
-			AccountName: account.Name,
-			TunnelID:    tunnelID,
-			TunnelName:  account.TunnelName,
-			Token:       tunnelToken,
-			Networks:    networks,
-			Routes:      routes,
-		})
 	}
 	return out, nil
+}
+
+func (s *Service) connectorBundle(ctx context.Context, account Account) (ConnectorBundle, bool, error) {
+	unlock := s.accountLocks.Lock(account.ID)
+	defer unlock()
+
+	token, err := s.decrypt(account.APITokenEnc)
+	if err != nil {
+		s.logger.Warn("connector bundle skipped: could not decrypt Cloudflare token", "account_id", account.ID, "error", err)
+		return ConnectorBundle{}, false, nil
+	}
+	tunnelID := account.TunnelID
+	if tunnelID == "" {
+		tunnel, err := s.cf.EnsureTunnel(ctx, token, account.CFAccountID, s.tunnelName)
+		if err != nil {
+			s.logger.Warn("connector bundle skipped: could not ensure tunnel", "account_id", account.ID, "error", err)
+			return ConnectorBundle{}, false, nil
+		}
+		tunnelID = tunnel.ID
+		_ = s.store.UpdateAccountTunnel(ctx, account.ID, tunnel.ID, tunnel.Name)
+	}
+	tunnelToken, err := s.cf.TunnelToken(ctx, token, account.CFAccountID, tunnelID)
+	if err != nil {
+		s.logger.Warn("connector bundle skipped: could not mint tunnel token", "account_id", account.ID, "error", err)
+		return ConnectorBundle{}, false, nil
+	}
+	networks := []string{s.ingressNetwork}
+	if s.platformNetwork != "" {
+		networks = append(networks, s.platformNetwork)
+	}
+	slugs, err := s.store.ProjectSlugsForAccount(ctx, account.ID)
+	if err != nil {
+		return ConnectorBundle{}, false, err
+	}
+	for _, slug := range slugs {
+		networks = append(networks, "tc-"+slug+"-net")
+	}
+	routes := make([]ConnectorRoute, 0)
+	for _, domain := range account.Domains {
+		for _, route := range domain.Routes {
+			if route.State == "removing" {
+				continue
+			}
+			routes = append(routes, ConnectorRoute{Hostname: route.Hostname, Target: route.Target})
+		}
+	}
+	return ConnectorBundle{
+		AccountID:   account.ID,
+		CFAccountID: account.CFAccountID,
+		AccountName: account.Name,
+		TunnelID:    tunnelID,
+		TunnelName:  account.TunnelName,
+		Token:       tunnelToken,
+		Networks:    networks,
+		Routes:      routes,
+	}, true, nil
 }

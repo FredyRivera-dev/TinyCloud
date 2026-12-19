@@ -13,6 +13,7 @@ import {
 import { useAuthStore } from "@/lib/auth-store";
 import { UserAvatar } from "@/components/users/UserAvatar";
 import { MobileNav } from "@/components/layout/MobileNav";
+import { UpdateNotice } from "@/components/layout/UpdateNotice";
 import { LogOut, Plus, User, Menu, Xmark } from "iconoir-react";
 
 type Props = {
@@ -54,6 +55,7 @@ export function AppHeader({ title, description, action, showCreateProject, onCre
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-2">
+        <UpdateNotice />
         {createAction && (
           <Button onClick={createAction.onClick} size="sm" className="shrink-0 gap-1.5">
             <Plus className="h-4 w-4" />

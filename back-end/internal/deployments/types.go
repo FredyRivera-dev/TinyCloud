@@ -13,6 +13,8 @@ var (
 	ErrNotPending        = errors.New("deployment is not pending")
 	ErrNotAwaiting       = errors.New("deployment is not awaiting confirmation")
 	ErrConfirmation      = errors.New("deployment confirmation is invalid")
+	ErrDuplicate         = errors.New("deployment already exists for this delivery or commit")
+	ErrCancelRequested   = errors.New("deployment cancellation was requested")
 	ErrConflict          = errors.New("deployment conflict")
 	ErrEnvNameInvalid    = errors.New("invalid environment variable name")
 	ErrEnvValueTooLarge  = errors.New("environment value is too large")
@@ -198,6 +200,9 @@ type EnqueueParams struct {
 	RepoFullName  string
 	Branch        string
 	RollbackOf    *string
+	// DeliveryID is the GitHub webhook delivery that produced this push. It
+	// makes enqueueing idempotent when GitHub retries a delivery.
+	DeliveryID string
 }
 
 type LeaseOptions struct {

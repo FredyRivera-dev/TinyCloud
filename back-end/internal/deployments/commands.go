@@ -313,12 +313,17 @@ func (s *Store) LeaseCommand(ctx context.Context, opts LeaseOptions) (Command, e
 		return Command{}, err
 	}
 
+	// The try-lock is the same project advisory lock used by LeaseNext and by
+	// the enqueue/delete transactions. It never waits while a row lock is
+	// held, so deployment and command leases cannot interleave, and it cannot
+	// deadlock with EnqueueCommand.
 	var id string
 	err = tx.QueryRow(ctx, `
 		SELECT c.id
 		FROM project_commands c
 		WHERE c.status = 'queued'
 		  AND c.run_after <= now()
+		  AND pg_try_advisory_xact_lock(hashtext(c.project_id::text))
 		  AND NOT EXISTS (
 		    SELECT 1 FROM project_commands r
 		    WHERE r.project_id = c.project_id AND r.status = 'running'

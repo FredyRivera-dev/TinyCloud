@@ -128,7 +128,7 @@ func main() {
 		cfg.ConnectorPlatformNetwork,
 		logger,
 	)
-	go domainService.Reconcile(ctx)
+	go domainService.ReconcileLoop(ctx, 5*time.Minute)
 
 	deploymentStore := deployments.NewStore(pool)
 	dbJobStore := dbstudio.NewStore(pool)

@@ -166,6 +166,63 @@ test("root help uses the latest release and the request origin", async () => {
   }
 });
 
+test("release endpoint returns the latest version and update commands", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(null, {
+      status: 302,
+      headers: {
+        Location: "https://github.com/FredyRivera-dev/TinyCloud/releases/tag/v1.2.3",
+      },
+    })) as typeof fetch;
+  try {
+    const response = await worker.fetch(
+      new Request("https://installer.example.test/releases/latest"),
+      {},
+      { waitUntil: () => undefined } as ExecutionContext,
+    );
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Access-Control-Allow-Origin"), "*");
+    const body = (await response.json()) as {
+      version: string;
+      tag: string;
+      update: Record<string, string>;
+      installers: Record<string, string>;
+    };
+    assert.equal(body.version, "1.2.3");
+    assert.equal(body.tag, "v1.2.3");
+    assert.equal(
+      body.update.full,
+      "curl -fsSL https://installer.example.test/installer/full | bash",
+    );
+    assert.equal(
+      body.installers.cli,
+      "https://installer.example.test/installer/cli",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("release endpoint degrades when GitHub is unreachable", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    throw new Error("offline");
+  }) as typeof fetch;
+  try {
+    const response = await worker.fetch(
+      new Request("https://installer.example.test/releases/latest"),
+      {},
+      { waitUntil: () => undefined } as ExecutionContext,
+    );
+    assert.equal(response.status, 503);
+    const body = (await response.json()) as { error: string };
+    assert.equal(body.error, "release_unavailable");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("invalid versions are rejected before any upstream fetch", async () => {
   const response = await worker.fetch(
     new Request("https://installer.example.test/installer/full?v=%2e%2e%2fmain"),
