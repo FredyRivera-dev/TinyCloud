@@ -183,6 +183,36 @@ func (s *Store) Enqueue(ctx context.Context, params EnqueueParams) (Deployment, 
 		return Deployment{}, ErrProjectPaused
 	}
 
+	if params.DeliveryID != "" {
+		// GitHub retries deliveries, and a push can arrive twice through
+		// redelivery or a force push. A commit that is already queued,
+		// running, awaiting confirmation or deployed is not queued again;
+		// failed or cancelled attempts may be retried.
+		var existing string
+		err := tx.QueryRow(ctx, `
+			SELECT id FROM deployments
+			WHERE project_id = $1 AND commit_sha = $2
+			  AND status IN ('queued', 'running', 'awaiting_confirmation', 'succeeded')
+			ORDER BY created_at DESC
+			LIMIT 1`, params.ProjectID, params.CommitSHA).Scan(&existing)
+		if err == nil {
+			return Deployment{}, ErrDuplicate
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return Deployment{}, err
+		}
+		tag, err := tx.Exec(ctx, `
+			INSERT INTO github_push_deliveries (delivery_id, project_id)
+			VALUES ($1, $2)
+			ON CONFLICT (delivery_id) DO NOTHING`, params.DeliveryID, params.ProjectID)
+		if err != nil {
+			return Deployment{}, err
+		}
+		if tag.RowsAffected() == 0 {
+			return Deployment{}, ErrDuplicate
+		}
+	}
+
 	if params.RepoFullName == "" || params.Branch == "" {
 		repo, branch, _, err := s.projectSource(ctx, tx, params.ProjectID)
 		if err != nil {
@@ -261,13 +291,20 @@ func (s *Store) Enqueue(ctx context.Context, params EnqueueParams) (Deployment, 
 	); err != nil {
 		return Deployment{}, err
 	}
+	if params.DeliveryID != "" {
+		if _, err := tx.Exec(ctx, `
+			UPDATE github_push_deliveries SET deployment_id = $2 WHERE delivery_id = $1`,
+			params.DeliveryID, id); err != nil {
+			return Deployment{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Deployment{}, err
 	}
 	return s.Get(ctx, id)
 }
 
-func (s *Store) EnqueuePush(ctx context.Context, repoID int64, branch, sha, message string) (Deployment, bool, error) {
+func (s *Store) EnqueuePush(ctx context.Context, repoID int64, branch, sha, message, deliveryID string) (Deployment, bool, error) {
 	var projectID string
 	err := s.db.QueryRow(ctx, `
 		SELECT s.project_id
@@ -288,7 +325,11 @@ func (s *Store) EnqueuePush(ctx context.Context, repoID int64, branch, sha, mess
 		CommitSHA:     sha,
 		CommitMessage: message,
 		Trigger:       "webhook",
+		DeliveryID:    deliveryID,
 	})
+	if errors.Is(err, ErrDuplicate) {
+		return Deployment{}, false, nil
+	}
 	return d, true, err
 }
 
@@ -315,6 +356,73 @@ func (s *Store) EnqueueRollback(ctx context.Context, projectID, targetDeployment
 	})
 }
 
+// ReclaimExpiredLeases fails deployments whose deployer stopped renewing its
+// lease and returns them so the deployer can restore the previous containers
+// and report the failure to GitHub. The lease owner is cleared in the same
+// statement, which fences the old deployer out of every state write.
+func (s *Store) ReclaimExpiredLeases(ctx context.Context) ([]Deployment, error) {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rows, err := tx.Query(ctx, `
+		SELECT id FROM deployments
+		WHERE status = 'running'
+		  AND lease_expires_at IS NOT NULL
+		  AND lease_expires_at < now()
+		FOR UPDATE SKIP LOCKED`)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		if _, err := tx.Exec(ctx, `
+			UPDATE deployments SET
+				status = 'failed',
+				phase = 'lease',
+				error = 'deployer lease expired',
+				finished_at = now(),
+				lease_owner = '',
+				lease_expires_at = NULL,
+				heartbeat_at = now()
+			WHERE id = $1`, id); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO deployment_events (deployment_id, level, phase, message)
+			VALUES ($1, 'error', 'lease', 'The deployer did not renew its lease. The deployment was marked failed.')`,
+			id); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	out := make([]Deployment, 0, len(ids))
+	for _, id := range ids {
+		deployment, err := s.Get(ctx, id)
+		if err != nil {
+			continue
+		}
+		out = append(out, deployment)
+	}
+	return out, nil
+}
+
 func (s *Store) LeaseNext(ctx context.Context, opts LeaseOptions) (Deployment, error) {
 	if opts.Owner == "" {
 		return Deployment{}, fmt.Errorf("lease owner is required")
@@ -328,53 +436,25 @@ func (s *Store) LeaseNext(ctx context.Context, opts LeaseOptions) (Deployment, e
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	reclaimed, err := tx.Query(ctx, `
-		UPDATE deployments
-		SET status = 'failed',
-		    phase = 'lease',
-		    error = 'deployer lease expired',
-		    finished_at = now(),
-		    lease_owner = '',
-		    lease_expires_at = NULL
-		WHERE status = 'running'
-		  AND lease_expires_at IS NOT NULL
-		  AND lease_expires_at < now()
-		RETURNING id`)
-	if err != nil {
-		return Deployment{}, err
-	}
-	var expired []string
-	for reclaimed.Next() {
-		var id string
-		if err := reclaimed.Scan(&id); err != nil {
-			reclaimed.Close()
-			return Deployment{}, err
-		}
-		expired = append(expired, id)
-	}
-	reclaimed.Close()
-	if err := reclaimed.Err(); err != nil {
-		return Deployment{}, err
-	}
-	for _, id := range expired {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO deployment_events (deployment_id, level, phase, message)
-			VALUES ($1, 'error', 'lease', 'The deployer did not renew its lease. The deployment was marked failed.')`,
-			id,
-		); err != nil {
-			return Deployment{}, err
-		}
-	}
-
+	// The advisory lock is the same one taken by LeaseCommand and by the
+	// enqueue/delete project transactions. A try-lock keeps this query from
+	// waiting while it holds a row lock (which would risk a deadlock with
+	// Enqueue), and the cross-queue EXISTS checks keep a deployment from
+	// starting while a runtime command runs (or the other way around).
 	var id string
 	err = tx.QueryRow(ctx, `
 		SELECT d.id
 		FROM deployments d
 		WHERE d.status = 'queued'
 		  AND d.cancel_requested = false
+		  AND pg_try_advisory_xact_lock(hashtext(d.project_id::text))
 		  AND NOT EXISTS (
 		    SELECT 1 FROM deployments r
 		    WHERE r.project_id = d.project_id AND r.status = 'running'
+		  )
+		  AND NOT EXISTS (
+		    SELECT 1 FROM project_commands c
+		    WHERE c.project_id = d.project_id AND c.status = 'running'
 		  )
 		  AND NOT EXISTS (
 		    SELECT 1 FROM projects pr
@@ -563,13 +643,16 @@ func (s *Store) AwaitConfirmation(ctx context.Context, id, owner string, plan Ch
 			lease_owner = '',
 			lease_expires_at = NULL,
 			heartbeat_at = now()
-		WHERE id = $1 AND status = 'running' AND lease_owner = $2`,
+		WHERE id = $1 AND status = 'running' AND lease_owner = $2 AND cancel_requested = false`,
 		id, owner, string(raw), confirmationHash,
 	)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
+		if requested, _ := s.CancelRequested(ctx, id); requested {
+			return ErrCancelRequested
+		}
 		return ErrLeaseLost
 	}
 	return s.AddEvent(ctx, id, "warn", "plan", "Waiting for confirmation of destructive changes.")
@@ -584,13 +667,14 @@ func (s *Store) Confirm(ctx context.Context, id, hash, userID string) (Deploymen
 
 	var status Status
 	var currentHash, runtimeState string
+	var cancelRequested bool
 	if err := tx.QueryRow(ctx, `
-		SELECT d.status, d.confirmation_hash, p.runtime_state
+		SELECT d.status, d.confirmation_hash, p.runtime_state, d.cancel_requested
 		FROM deployments d
 		JOIN projects p ON p.id = d.project_id
 		WHERE d.id = $1
 		FOR UPDATE OF d`, id,
-	).Scan(&status, &currentHash, &runtimeState); err != nil {
+	).Scan(&status, &currentHash, &runtimeState, &cancelRequested); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Deployment{}, ErrNotFound
 		}
@@ -598,6 +682,28 @@ func (s *Store) Confirm(ctx context.Context, id, hash, userID string) (Deploymen
 	}
 	if status != StatusAwaitingConfirmation {
 		return Deployment{}, ErrNotAwaiting
+	}
+	if cancelRequested {
+		// A cancellation arrived while the deployer was waiting for the
+		// confirmation. Finish it now instead of confirming a deployment the
+		// user already cancelled.
+		if _, err := tx.Exec(ctx, `
+			UPDATE deployments SET
+				status = 'cancelled', phase = 'finalize', finished_at = now(),
+				error = 'cancelled by user', cancel_requested = false,
+				lease_owner = '', lease_expires_at = NULL
+			WHERE id = $1`, id); err != nil {
+			return Deployment{}, err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO deployment_events (deployment_id, level, phase, message)
+			VALUES ($1, 'warn', 'finalize', 'Cancellation requested before confirmation.')`, id); err != nil {
+			return Deployment{}, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return Deployment{}, err
+		}
+		return Deployment{}, ErrCancelRequested
 	}
 	if runtimeState == "paused" {
 		return Deployment{}, ErrProjectPaused
@@ -611,6 +717,7 @@ func (s *Store) Confirm(ctx context.Context, id, hash, userID string) (Deploymen
 			phase = 'plan',
 			confirmed_by = $2,
 			confirmed_at = now(),
+			cancel_requested = false,
 			error = ''
 		WHERE id = $1`, id, userID,
 	); err != nil {
@@ -636,6 +743,7 @@ func (s *Store) Succeed(ctx context.Context, id, owner string) error {
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var projectID string
+	var cancelRequested bool
 	err = tx.QueryRow(ctx, `
 		UPDATE deployments SET
 			status = 'succeeded',
@@ -646,13 +754,27 @@ func (s *Store) Succeed(ctx context.Context, id, owner string) error {
 			lease_expires_at = NULL,
 			heartbeat_at = now()
 		WHERE id = $1 AND status = 'running' AND lease_owner = $2
-		RETURNING project_id`, id, owner,
-	).Scan(&projectID)
+		RETURNING project_id, cancel_requested`, id, owner,
+	).Scan(&projectID, &cancelRequested)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrLeaseLost
 	}
 	if err != nil {
 		return err
+	}
+	if cancelRequested {
+		// The deployment already applied its changes, so cancelling now would
+		// leave the project in an unknown state. Record that the request
+		// arrived too late and clear the flag.
+		if _, err := tx.Exec(ctx, `UPDATE deployments SET cancel_requested = false WHERE id = $1`, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO deployment_events (deployment_id, level, phase, message)
+			VALUES ($1, 'warn', 'finalize', 'Cancellation arrived after the deployment finished. It was ignored.')`, id,
+		); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.Exec(ctx,
 		`UPDATE projects SET current_deployment_id = $2, updated_at = now() WHERE id = $1`,
@@ -670,25 +792,33 @@ func (s *Store) Succeed(ctx context.Context, id, owner string) error {
 }
 
 func (s *Store) Fail(ctx context.Context, id, owner, message string) error {
-	tag, err := s.db.Exec(ctx, `
+	var finalStatus Status
+	err := s.db.QueryRow(ctx, `
 		UPDATE deployments SET
-			status = 'failed',
+			status = CASE WHEN cancel_requested THEN 'cancelled' ELSE 'failed' END,
 			phase = 'finalize',
 			finished_at = now(),
-			error = $3,
+			error = CASE WHEN cancel_requested THEN 'cancelled by user' ELSE $3 END,
+			cancel_requested = false,
 			lease_owner = '',
 			lease_expires_at = NULL,
 			heartbeat_at = now()
-		WHERE id = $1 AND status = 'running' AND lease_owner = $2`,
+		WHERE id = $1 AND status = 'running' AND lease_owner = $2
+		RETURNING status`,
 		id, owner, message,
-	)
+	).Scan(&finalStatus)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrLeaseLost
+	}
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrLeaseLost
+	level := "error"
+	if finalStatus == StatusCancelled {
+		level = "warn"
+		message = "Deployment cancelled."
 	}
-	return s.AddEvent(ctx, id, "error", "finalize", message)
+	return s.AddEvent(ctx, id, level, "finalize", message)
 }
 
 func (s *Store) Cancel(ctx context.Context, id string) (Deployment, error) {
@@ -710,7 +840,8 @@ func (s *Store) Cancel(ctx context.Context, id string) (Deployment, error) {
 		if _, err := tx.Exec(ctx, `
 			UPDATE deployments SET
 				status = 'cancelled', phase = 'finalize', finished_at = now(),
-				error = 'cancelled by user', lease_owner = '', lease_expires_at = NULL
+				error = 'cancelled by user', cancel_requested = false,
+				lease_owner = '', lease_expires_at = NULL
 			WHERE id = $1`, id,
 		); err != nil {
 			return Deployment{}, err
@@ -741,6 +872,7 @@ func (s *Store) MarkCancelled(ctx context.Context, id, owner, message string) er
 			phase = 'finalize',
 			finished_at = now(),
 			error = $3,
+			cancel_requested = false,
 			lease_owner = '',
 			lease_expires_at = NULL,
 			heartbeat_at = now()

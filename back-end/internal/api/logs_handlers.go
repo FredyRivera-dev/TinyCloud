@@ -1,12 +1,22 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+)
+
+const (
+	// maxConcurrentEventStreams bounds how many SSE responses one Server keeps
+	// open at once; beyond it new streams are rejected with 503.
+	maxConcurrentEventStreams = 100
+	// maxEventStreamLifetime forces a stream to end so a stuck client cannot
+	// hold a slot forever. Clients reconnect with Last-Event-ID / after.
+	maxEventStreamLifetime = 30 * time.Minute
 )
 
 func logCursor(r *http.Request) int64 {
@@ -32,11 +42,7 @@ func logLimit(r *http.Request) int {
 	return limit
 }
 
-func startEventStream(w http.ResponseWriter) (http.Flusher, bool) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		return nil, false
-	}
+func startEventStream(w http.ResponseWriter, flusher http.Flusher) {
 	controller := http.NewResponseController(w)
 	_ = controller.SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -46,7 +52,23 @@ func startEventStream(w http.ResponseWriter) (http.Flusher, bool) {
 	w.WriteHeader(http.StatusOK)
 	_, _ = fmt.Fprint(w, ": connected\n\n")
 	flusher.Flush()
-	return flusher, true
+}
+
+// beginEventStream reserves one of the bounded stream slots and bounds the
+// stream lifetime. The returned release function must be deferred. When no
+// slot is free the request is answered with 503 and ok is false.
+func (s *Server) beginEventStream(w http.ResponseWriter, r *http.Request) (context.Context, func(), bool) {
+	select {
+	case s.sseSlots <- struct{}{}:
+	default:
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "Too many active streams, try again later")
+		return r.Context(), func() {}, false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), maxEventStreamLifetime)
+	return ctx, func() {
+		cancel()
+		<-s.sseSlots
+	}, true
 }
 
 // handleDeploymentLogs streams raw build output. The deployment event stream
@@ -59,7 +81,7 @@ func (s *Server) handleDeploymentLogs(w http.ResponseWriter, r *http.Request) {
 	after := logCursor(r)
 	limit := logLimit(r)
 
-	flusher, canStream := startEventStream(w)
+	flusher, canStream := w.(http.Flusher)
 	if !canStream {
 		logs, err := s.deployments.DeploymentLogs(r.Context(), deployment.ID, after, limit)
 		if err != nil {
@@ -70,6 +92,15 @@ func (s *Server) handleDeploymentLogs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"logs": logs})
 		return
 	}
+
+	ctx, release, ok := s.beginEventStream(w, r)
+	if !ok {
+		return
+	}
+	defer release()
+	r = r.WithContext(ctx)
+
+	startEventStream(w, flusher)
 
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -151,7 +182,7 @@ func (s *Server) handleProjectLogStream(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	flusher, canStream := startEventStream(w)
+	flusher, canStream := w.(http.Flusher)
 	if !canStream {
 		logs, err := s.deployments.ContainerLogs(r.Context(), projectID, containerID, after, limit)
 		if err != nil {
@@ -162,6 +193,15 @@ func (s *Server) handleProjectLogStream(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusOK, map[string]any{"logs": logs})
 		return
 	}
+
+	ctx, release, ok := s.beginEventStream(w, r)
+	if !ok {
+		return
+	}
+	defer release()
+	r = r.WithContext(ctx)
+
+	startEventStream(w, flusher)
 
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()

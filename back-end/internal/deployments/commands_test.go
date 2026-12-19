@@ -143,7 +143,7 @@ func TestPausedProjectRejectsDeployments(t *testing.T) {
 	if _, err := f.deploy(p.ID); !errors.Is(err, deployments.ErrProjectPaused) {
 		t.Fatalf("deploy on paused project: want ErrProjectPaused, got %v", err)
 	}
-	if _, matched, err := f.store.EnqueuePush(f.ctx, 0, "main", "abc", "msg"); err != nil || matched {
+	if _, matched, err := f.store.EnqueuePush(f.ctx, 0, "main", "abc", "msg", ""); err != nil || matched {
 		t.Fatalf("unrelated push must be ignored without error: matched=%v err=%v", matched, err)
 	}
 

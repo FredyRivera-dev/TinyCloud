@@ -166,12 +166,12 @@ func Compare(current Config, currentPlan []PlanService, baseline Baseline) Chang
 				}
 				volumeNote := ""
 				if len(oldService.Volumes) > 0 {
-					volumeNote = " Named volumes are preserved but are no longer backed up."
+					volumeNote = " Named volumes are preserved; TinyCloud does not back them up."
 				}
 				switch {
 				case inCompose:
 					add("confirm", "service.removed", path,
-						"is no longer described in tinycloud.json. It keeps running as unmanaged, without a public route, resource policy or backups."+volumeNote,
+						"is no longer described in tinycloud.json. It keeps running as unmanaged, without a public route or resource policy."+volumeNote,
 						describeService(oldService), "unmanaged")
 				case baseline.PlanComplete:
 					add("confirm", "service.removed", path,
@@ -179,7 +179,7 @@ func Compare(current Config, currentPlan []PlanService, baseline Baseline) Chang
 						describeService(oldService), "")
 				default:
 					add("confirm", "service.removed", path,
-						"is no longer described in tinycloud.json and loses its public route, resource policy and backups. Review the compose model to confirm whether the containers remain."+volumeNote,
+						"is no longer described in tinycloud.json and loses its public route and resource policy. Review the compose model to confirm whether the containers remain."+volumeNote,
 						describeService(oldService), "")
 				}
 				continue
@@ -204,6 +204,7 @@ func Compare(current Config, currentPlan []PlanService, baseline Baseline) Chang
 	} else {
 		plan.Notes = append(plan.Notes, "The baseline has no tinycloud.json; service policy changes cannot be compared.")
 	}
+	addUnenforcedPolicyNotes(&plan, current)
 
 	if baseline.Plan != nil {
 		if baseline.PlanComplete {
@@ -335,7 +336,40 @@ func compareResources(plan *ChangePlan, service string, before, after *Resources
 			Message: "lowers the " + label + " limit from " + oldValue + " to " + newValue + "; check current usage before deploying.", From: oldValue, To: newValue})
 	}
 	compareSize(before.Memory, after.Memory, "memory", "memory")
-	compareSize(before.Storage, after.Storage, "storage", "storage")
+	// resources.storage is declarative metadata, not a limit. It is reported
+	// through addUnenforcedPolicyNotes instead of being compared as if
+	// TinyCloud enforced it.
+}
+
+// addUnenforcedPolicyNotes makes storage and volume policies visible in every
+// plan. TinyCloud records them in tinycloud.json but does not enforce disk
+// quotas or run backups, so the operator must know they are metadata only.
+func addUnenforcedPolicyNotes(plan *ChangePlan, config Config) {
+	names := make([]string, 0, len(config.Services))
+	for name := range config.Services {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		service := config.Services[name]
+		if service.Resources != nil && service.Resources.Storage != "" {
+			plan.Notes = append(plan.Notes,
+				"Service "+name+" requests resources.storage "+service.Resources.Storage+". TinyCloud records this policy but does not enforce disk quotas.")
+		}
+		volumes := make([]string, 0, len(service.Volumes))
+		for volume := range service.Volumes {
+			volumes = append(volumes, volume)
+		}
+		sort.Strings(volumes)
+		for _, volume := range volumes {
+			policy := service.Volumes[volume]
+			note := "Service " + name + " declares a size policy of " + policy.Size + " for volume " + volume + ". TinyCloud records it but does not enforce volume size limits."
+			if policy.Backup {
+				note += " Backups are requested but TinyCloud does not run them; keep your own backups."
+			}
+			plan.Notes = append(plan.Notes, note)
+		}
+	}
 }
 
 func compareVolumes(plan *ChangePlan, service string, before, after ServiceConfig, currentOwners map[string]string) {
@@ -354,10 +388,10 @@ func compareVolumes(plan *ChangePlan, service string, before, after ServiceConfi
 		case !hadOld && hasNew:
 			note := ""
 			if newPolicy.Backup {
-				note = " with backups"
+				note = " and requests backups, which TinyCloud does not run"
 			}
 			plan.Changes = append(plan.Changes, Change{Severity: "safe", Code: "volume.added", Path: path,
-				Message: "adds a " + newPolicy.Size + " volume policy" + note + ".", To: newPolicy.Size})
+				Message: "records a " + newPolicy.Size + " size policy for the volume" + note + ". The size limit is not enforced.", To: newPolicy.Size})
 		case hadOld && !hasNew:
 			if owner, ok := currentOwners[name]; ok && owner != service {
 				plan.Changes = append(plan.Changes, Change{Severity: "safe", Code: "volume.moved", Path: path,
@@ -369,10 +403,10 @@ func compareVolumes(plan *ChangePlan, service string, before, after ServiceConfi
 		case hadOld && hasNew:
 			if !oldPolicy.Backup && newPolicy.Backup {
 				plan.Changes = append(plan.Changes, Change{Severity: "safe", Code: "volume.backup_enabled", Path: path,
-					Message: "enables backups for the volume.", From: "off", To: "on"})
+					Message: "records backup=true for the volume. TinyCloud does not run backups; keep your own.", From: "off", To: "on"})
 			} else if oldPolicy.Backup && !newPolicy.Backup {
 				plan.Changes = append(plan.Changes, Change{Severity: "confirm", Code: "volume.backup_disabled", Path: path,
-					Message: "disables backups for the volume.", From: "on", To: "off"})
+					Message: "records backup=false for the volume. TinyCloud never ran these backups.", From: "on", To: "off"})
 			}
 			if oldPolicy.Size != newPolicy.Size {
 				oldBytes, oldErr := ParseByteSize(oldPolicy.Size)
@@ -382,10 +416,10 @@ func compareVolumes(plan *ChangePlan, service string, before, after ServiceConfi
 				}
 				if oldErr == nil && newErr == nil && newBytes > oldBytes {
 					plan.Changes = append(plan.Changes, Change{Severity: "safe", Code: "volume.size_increased", Path: path,
-						Message: "grows the volume from " + oldPolicy.Size + " to " + newPolicy.Size + ".", From: oldPolicy.Size, To: newPolicy.Size})
+						Message: "records a larger size policy for the volume, from " + oldPolicy.Size + " to " + newPolicy.Size + ". The size limit is not enforced.", From: oldPolicy.Size, To: newPolicy.Size})
 				} else {
 					plan.Changes = append(plan.Changes, Change{Severity: "confirm", Code: "volume.size_decreased", Path: path,
-						Message: "shrinks the volume from " + oldPolicy.Size + " to " + newPolicy.Size + "; check the data first.", From: oldPolicy.Size, To: newPolicy.Size})
+						Message: "records a smaller size policy for the volume, from " + oldPolicy.Size + " to " + newPolicy.Size + ". The size limit is not enforced.", From: oldPolicy.Size, To: newPolicy.Size})
 				}
 			}
 		}

@@ -36,6 +36,12 @@ type Config struct {
 	HostProc           string
 	HostRoot           string
 
+	// Release identity and update checks. Version is written by the full
+	// installer and is "dev" for source builds. InstallerURL points at the
+	// public installer Worker that publishes release metadata.
+	Version      string
+	InstallerURL string
+
 	// Cloudflare domain linking. EncryptionKey is optional: when empty the API
 	// derives a key from JWT_SECRET and logs a warning.
 	EncryptionKey            string
@@ -75,6 +81,8 @@ func Load() (Config, error) {
 		StatsRetentionDays: 90,
 		HostProc:           env("HOST_PROC", "/proc"),
 		HostRoot:           env("HOST_ROOT", "/"),
+		Version:            strings.TrimSpace(env("TINYCLOUD_VERSION", "dev")),
+		InstallerURL:       strings.TrimSpace(env("TINYCLOUD_INSTALLER_URL", "https://installer.tinycloudapp.online")),
 
 		EncryptionKey:            strings.TrimSpace(os.Getenv("ENCRYPTION_KEY")),
 		DomainMainTarget:         env("DOMAIN_MAIN_TARGET", "http://web:3000"),
@@ -126,6 +134,10 @@ func Load() (Config, error) {
 	}
 	if !strings.HasPrefix(cfg.GitHubWebBaseURL, "http://") && !strings.HasPrefix(cfg.GitHubWebBaseURL, "https://") {
 		return Config{}, fmt.Errorf("GITHUB_WEB_BASE_URL must start with http:// or https://")
+	}
+	if cfg.InstallerURL != "" &&
+		!strings.HasPrefix(cfg.InstallerURL, "http://") && !strings.HasPrefix(cfg.InstallerURL, "https://") {
+		return Config{}, fmt.Errorf("TINYCLOUD_INSTALLER_URL must start with http:// or https://")
 	}
 	if cfg.DeployerToken != "" && len(cfg.DeployerToken) < 24 {
 		return Config{}, fmt.Errorf("DEPLOYER_TOKEN must be at least 24 characters")

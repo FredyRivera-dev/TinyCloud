@@ -103,6 +103,7 @@ func (p *Pipeline) Run(ctx context.Context) {
 			return
 		default:
 		}
+		p.reclaimExpired(ctx)
 		deployment, err := p.store.LeaseNext(ctx, deployments.LeaseOptions{
 			Owner: p.cfg.DeployerID,
 			TTL:   p.cfg.LeaseTTL,
@@ -150,6 +151,66 @@ func (p *Pipeline) processWithLease(ctx context.Context, deployment deployments.
 	<-heartbeatDone
 }
 
+// detachedTimeout keeps working after the deployment context is cancelled
+// (for example when the lease is lost) while still bounding the call.
+func detachedTimeout(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(parent), timeout)
+}
+
+// reclaimExpired fails deployments whose deployer stopped heartbeating and
+// restores their previous containers. Without this a crashed deployer would
+// leave a deployment marked failed with half-applied containers and no GitHub
+// status.
+func (p *Pipeline) reclaimExpired(ctx context.Context) {
+	expired, err := p.store.ReclaimExpiredLeases(ctx)
+	if err != nil {
+		p.logger.Warn("reclaim expired deployment leases failed", "error", err)
+		return
+	}
+	for _, deployment := range expired {
+		p.recoverExpired(ctx, deployment)
+	}
+}
+
+func (p *Pipeline) recoverExpired(ctx context.Context, deployment deployments.Deployment) {
+	log := p.logger.With("deployment_id", deployment.ID, "project_id", deployment.ProjectID)
+	if deployment.BaseDeploymentID != nil {
+		envBundle, err := p.cfg.API.DeploymentEnv(ctx, deployment.ID)
+		if err != nil {
+			log.Warn("could not load environment to restore expired deployment", "error", err)
+		} else if envFile, err := writeEnvFile(envBundle.Values); err != nil {
+			log.Warn("could not write environment to restore expired deployment", "error", err)
+		} else {
+			restoreCtx, cancel := detachedTimeout(ctx, 5*time.Minute)
+			if err := p.rollbackContainers(restoreCtx, deployment, envFile); err != nil {
+				log.Error("could not restore containers after expired lease", "error", err)
+			}
+			cancel()
+			os.Remove(envFile)
+		}
+	}
+	_ = p.cfg.API.ReportGitHubStatus(context.Background(), deployment.ID, "failure", "TinyCloud deployment lost its deployer lease")
+}
+
+// cancelIfRequested finishes a deployment the user cancelled. When containers
+// were already applied it restores the previous compose model first, so a
+// cancelled deployment never leaves half-applied containers behind.
+func (p *Pipeline) cancelIfRequested(ctx context.Context, deployment deployments.Deployment, envFile string, applied bool) bool {
+	if !cancelled(ctx, p.store, deployment.ID) {
+		return false
+	}
+	finalCtx, cancel := detachedTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if applied {
+		if err := p.rollbackContainers(finalCtx, deployment, envFile); err != nil {
+			p.logger.Error("could not restore previous containers after cancellation", "deployment_id", deployment.ID, "error", err)
+		}
+	}
+	_ = p.store.MarkCancelled(finalCtx, deployment.ID, p.cfg.DeployerID, "Deployment cancelled.")
+	_ = p.cfg.API.ReportGitHubStatus(context.Background(), deployment.ID, "error", "TinyCloud deployment cancelled")
+	return true
+}
+
 func (p *Pipeline) process(ctx context.Context, deployment deployments.Deployment) {
 	log := p.logger.With("deployment_id", deployment.ID, "project_id", deployment.ProjectID)
 	fail := func(phase deployments.Phase, err error) {
@@ -158,9 +219,13 @@ func (p *Pipeline) process(ctx context.Context, deployment deployments.Deploymen
 			message = message[:4000]
 		}
 		log.Error("deployment failed", "phase", phase, "error", message)
-		_ = p.store.SetPhase(ctx, deployment.ID, p.cfg.DeployerID, phase)
-		_ = p.store.AddEvent(ctx, deployment.ID, "error", string(phase), message)
-		_ = p.store.Fail(ctx, deployment.ID, p.cfg.DeployerID, message)
+		// The lease may already be gone, which cancels ctx. The terminal
+		// writes still have to happen, so use a detached context.
+		finalCtx, cancel := detachedTimeout(ctx, 30*time.Second)
+		defer cancel()
+		_ = p.store.SetPhase(finalCtx, deployment.ID, p.cfg.DeployerID, phase)
+		_ = p.store.AddEvent(finalCtx, deployment.ID, "error", string(phase), message)
+		_ = p.store.Fail(finalCtx, deployment.ID, p.cfg.DeployerID, message)
 		_ = p.cfg.API.ReportGitHubStatus(context.Background(), deployment.ID, "failure", "TinyCloud deployment failed in "+string(phase))
 	}
 
@@ -298,9 +363,7 @@ func (p *Pipeline) process(ctx context.Context, deployment deployments.Deploymen
 		return
 	}
 
-	if cancelled(ctx, p.store, deployment.ID) {
-		_ = p.store.MarkCancelled(ctx, deployment.ID, p.cfg.DeployerID, "Deployment cancelled before apply.")
-		_ = p.cfg.API.ReportGitHubStatus(context.Background(), deployment.ID, "error", "TinyCloud deployment cancelled")
+	if p.cancelIfRequested(ctx, deployment, envFile, false) {
 		return
 	}
 
@@ -317,9 +380,7 @@ func (p *Pipeline) process(ctx context.Context, deployment deployments.Deploymen
 		return
 	}
 
-	if cancelled(ctx, p.store, deployment.ID) {
-		_ = p.store.MarkCancelled(ctx, deployment.ID, p.cfg.DeployerID, "Deployment cancelled before apply.")
-		_ = p.cfg.API.ReportGitHubStatus(context.Background(), deployment.ID, "error", "TinyCloud deployment cancelled")
+	if p.cancelIfRequested(ctx, deployment, envFile, false) {
 		return
 	}
 
@@ -328,23 +389,41 @@ func (p *Pipeline) process(ctx context.Context, deployment deployments.Deploymen
 	err = p.docker.ComposeUp(applyCtx, workDir, composeFile, envFile, ProjectName(deployment.ProjectSlug))
 	cancel()
 	if err != nil {
-		p.rollbackContainers(ctx, deployment, envFile)
+		rollbackCtx, rollbackCancel := detachedTimeout(ctx, 5*time.Minute)
+		if rbErr := p.rollbackContainers(rollbackCtx, deployment, envFile); rbErr != nil {
+			log.Error("could not restore previous containers", "error", rbErr)
+		}
+		rollbackCancel()
 		fail(deployments.PhaseApply, err)
+		return
+	}
+	if p.cancelIfRequested(ctx, deployment, envFile, true) {
 		return
 	}
 
 	_ = p.store.SetPhase(ctx, deployment.ID, p.cfg.DeployerID, deployments.PhaseVerify)
 	if err := p.verify(ctx, deployment, *analysis.Config, normalized.Model); err != nil {
-		p.rollbackContainers(ctx, deployment, envFile)
+		rollbackCtx, rollbackCancel := detachedTimeout(ctx, 5*time.Minute)
+		if rbErr := p.rollbackContainers(rollbackCtx, deployment, envFile); rbErr != nil {
+			log.Error("could not restore previous containers", "error", rbErr)
+		}
+		rollbackCancel()
 		fail(deployments.PhaseVerify, err)
 		return
 	}
 
+	if p.cancelIfRequested(ctx, deployment, envFile, true) {
+		return
+	}
 	_ = p.store.SetPhase(ctx, deployment.ID, p.cfg.DeployerID, deployments.PhaseRoutes)
 	routes := routesForConfig(*analysis.Config)
 	active, err := p.cfg.API.ApplyRoutes(ctx, deployment.ID, routes)
 	if err != nil {
-		p.rollbackContainers(ctx, deployment, envFile)
+		rollbackCtx, rollbackCancel := detachedTimeout(ctx, 5*time.Minute)
+		if rbErr := p.rollbackContainers(rollbackCtx, deployment, envFile); rbErr != nil {
+			log.Error("could not restore previous containers", "error", rbErr)
+		}
+		rollbackCancel()
 		fail(deployments.PhaseRoutes, err)
 		return
 	}
@@ -466,6 +545,9 @@ func (p *Pipeline) processRollback(ctx context.Context, deployment deployments.D
 			return err
 		}
 	}
+	if p.cancelIfRequested(ctx, deployment, envFile, false) {
+		return nil
+	}
 	_ = p.store.SetPhase(ctx, deployment.ID, p.cfg.DeployerID, deployments.PhaseApply)
 	applyCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	err = p.docker.ComposeUp(applyCtx, workDir, composeFile, envFile, ProjectName(deployment.ProjectSlug))
@@ -473,14 +555,30 @@ func (p *Pipeline) processRollback(ctx context.Context, deployment deployments.D
 	if err != nil {
 		return err
 	}
+	if p.cancelIfRequested(ctx, deployment, envFile, true) {
+		return nil
+	}
+	// Once the target containers are up, a later failure has to put the
+	// previous ones back or the project would stay half-rolled-back.
+	restore := func(cause error) error {
+		rollbackCtx, rollbackCancel := detachedTimeout(ctx, 5*time.Minute)
+		if rbErr := p.rollbackContainers(rollbackCtx, deployment, envFile); rbErr != nil {
+			p.logger.Error("could not restore previous containers after failed rollback", "deployment_id", deployment.ID, "error", rbErr)
+		}
+		rollbackCancel()
+		return cause
+	}
 	_ = p.store.SetPhase(ctx, deployment.ID, p.cfg.DeployerID, deployments.PhaseVerify)
 	if err := p.verify(ctx, deployment, config, model); err != nil {
-		return err
+		return restore(err)
+	}
+	if p.cancelIfRequested(ctx, deployment, envFile, true) {
+		return nil
 	}
 	_ = p.store.SetPhase(ctx, deployment.ID, p.cfg.DeployerID, deployments.PhaseRoutes)
 	active, err := p.cfg.API.ApplyRoutes(ctx, deployment.ID, routesForConfig(config))
 	if err != nil {
-		return err
+		return restore(err)
 	}
 	if err := p.store.SetRouteSet(ctx, deployment.ID, p.cfg.DeployerID, activeRoutes(active)); err != nil {
 		return err
@@ -619,41 +717,44 @@ func (p *Pipeline) verify(ctx context.Context, deployment deployments.Deployment
 	return nil
 }
 
-func (p *Pipeline) rollbackContainers(ctx context.Context, deployment deployments.Deployment, envFile string) {
+func (p *Pipeline) rollbackContainers(ctx context.Context, deployment deployments.Deployment, envFile string) error {
 	if deployment.BaseDeploymentID == nil {
-		return
+		return nil
 	}
 	base, err := p.store.Get(ctx, *deployment.BaseDeploymentID)
-	if err != nil || !base.HasCompose() {
-		return
+	if err != nil {
+		return fmt.Errorf("load previous deployment: %w", err)
+	}
+	if !base.HasCompose() {
+		return nil
 	}
 	var model map[string]any
 	if err := json.Unmarshal(base.ComposeJSON, &model); err != nil {
-		p.logger.Error("could not restore previous compose model", "error", err)
-		return
+		return fmt.Errorf("decode previous compose model: %w", err)
 	}
 	relabeled, err := Relabel(model, deployment.ProjectID, deployment.ProjectSlug, deployment.ID)
 	if err != nil {
-		return
+		return err
 	}
 	workDir := filepath.Join(p.cfg.WorkDir, "tinycloud-rollback-"+deployment.ID)
 	if err := os.MkdirAll(workDir, 0o700); err != nil {
-		return
+		return err
 	}
 	defer os.RemoveAll(workDir)
 	composeFile := filepath.Join(workDir, ".tinycloud-compose.yml")
 	encoded, err := EncodeCompose(relabeled)
 	if err != nil {
-		return
+		return err
 	}
 	if err := os.WriteFile(composeFile, encoded, 0o600); err != nil {
-		return
+		return err
 	}
 	rollbackCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	if err := p.docker.ComposeUp(rollbackCtx, workDir, composeFile, envFile, ProjectName(deployment.ProjectSlug)); err != nil {
-		p.logger.Error("could not restore previous containers", "error", err)
+		return fmt.Errorf("restore previous containers: %w", err)
 	}
+	return nil
 }
 
 func (p *Pipeline) collectImageDigests(ctx context.Context, model map[string]any) map[string]string {
@@ -706,6 +807,7 @@ func (p *Pipeline) statsLoop(ctx context.Context) {
 			p.sampleContainers(ctx)
 		case <-pruneTicker.C:
 			p.pruneSamples(ctx)
+			p.pruneDocker(ctx)
 		}
 	}
 }
@@ -719,6 +821,19 @@ func (p *Pipeline) pruneSamples(ctx context.Context) {
 	}
 	if _, _, err := p.store.PruneLogs(ctx, p.cfg.LogRetentionDays); err != nil {
 		p.logger.Warn("prune logs failed", "error", err)
+	}
+}
+
+// pruneDocker reclaims disk on the same slow cadence as the sample pruning.
+// Dangling images and build cache are removed with an age filter; volumes and
+// tagged images are never pruned because rollback and running containers may
+// still need them.
+func (p *Pipeline) pruneDocker(ctx context.Context) {
+	if err := p.docker.PruneDanglingImages(ctx); err != nil {
+		p.logger.Warn("prune dangling images failed", "error", err)
+	}
+	if err := p.docker.PruneBuildCache(ctx); err != nil {
+		p.logger.Warn("prune build cache failed", "error", err)
 	}
 }
 

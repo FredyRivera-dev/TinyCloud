@@ -20,6 +20,8 @@ That downloads the latest published release, generates the instance secrets, and
 
 Pin an exact version with `?v=X.Y.Z`, or use `?v=main` for the development branch. See [`install/README.md`](install/README.md) for every option, version rule and security note.
 
+When a newer release is published, the web UI shows an update notice with the command to run. It only informs: TinyCloud never updates itself.
+
 **CLI (Node.js 20+), for preparing app repositories and managing an existing server:**
 
 ```bash
@@ -53,7 +55,7 @@ It is intentionally not:
 ## ✨ Features
 
 - **Git deploys**: Link a repository branch, deploy manually, or deploy automatically on every push.
-- **Docker Compose native**: Build or pull every service in your Compose file, with public routes, resource limits and volume policies from `tinycloud.json`.
+- **Docker Compose native**: Build or pull every service in your Compose file, with public routes and CPU/memory limits from `tinycloud.json`. Storage and volume size/backup policies are recorded as declarative metadata only.
 - **Selective public routes**: Expose only the services you choose, on hostnames from your linked Cloudflare zones.
 - **Deployment plans**: Every deploy after the first is compared with the running release. Safe changes apply automatically, destructive changes require confirmation, and blocked changes stop the deployment.
 - **Rollbacks**: Queue a new deployment from any previous successful release.
@@ -182,10 +184,12 @@ Compose describes how to run the containers. `tinycloud.json` describes how Tiny
 
 - which services are **apps** and which are **databases**;
 - which apps are published on a domain, and on which container port;
-- optional CPU, memory and storage limits;
-- optional size and backup policy for named volumes.
+- optional CPU and memory limits, which TinyCloud applies to the project containers;
+- optional storage and volume size/backup policies, which TinyCloud records as declarative metadata only.
 
 Services omitted from `tinycloud.json` still run as part of the Compose stack, but they get no public route, resource limits or volume policy. Environment variable values do not go in this file; they are defined in the TinyCloud UI.
+
+TinyCloud applies `resources.cpu` and `resources.memory` to the project containers. It does **not** enforce `resources.storage`, volume `size` limits or volume `backup` policies: those values are recorded in the deployment plan as metadata, and backups remain the operator's responsibility. Monitor disk usage and keep your own backups.
 
 ### Minimal working example
 
@@ -229,8 +233,8 @@ Fields inside each service:
 | `type` | all | Yes | `app` or `database`. |
 | `expose` | apps | No | List of `{ "domain": "...", "port": ... }` public routes. Omit it for private apps and workers. Databases cannot use `expose`. |
 | `engine` | databases | Yes | `postgres`, `mysql`, `mariadb`, `mongodb`, `valkey` or `redis`. |
-| `resources` | all | No | Optional limits: `cpu`, `memory` and `storage`. Set at least one when the object is present. Sizes look like `"512MiB"` or `"1GiB"`. |
-| `volumes` | all | No | Optional policies for named volumes mounted by the service, keyed by volume name: `{ "size": "10GiB", "backup": true }`. `size` is required and `backup` defaults to `false`. |
+| `resources` | all | No | Optional limits: `cpu`, `memory` and `storage`. `cpu` and `memory` are applied to the container; `storage` is recorded but not enforced. Set at least one when the object is present. Sizes look like `"512MiB"` or `"1GiB"`. |
+| `volumes` | all | No | Optional declarative policies for named volumes mounted by the service, keyed by volume name: `{ "size": "10GiB", "backup": true }`. `size` is required and `backup` defaults to `false`. TinyCloud records both but does not enforce size limits or run backups. |
 
 Optional fields go inside an app or database service:
 
@@ -238,6 +242,8 @@ Optional fields go inside an app or database service:
 "resources": { "cpu": 1, "memory": "512MiB", "storage": "1GiB" },
 "volumes": { "uploads": { "size": "5GiB", "backup": true } }
 ```
+
+In this example `cpu` and `memory` limit the container. `storage`, the volume `size` and `backup: true` are recorded in the plan and shown to the operator, but TinyCloud does not enforce them or create backups.
 
 Only named volumes declared in the Compose file belong in `volumes`. Bind mounts, anonymous volumes, external volumes and custom volume drivers are rejected. A volume shared by several services is declared once, under one of them.
 

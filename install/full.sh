@@ -432,6 +432,9 @@ main() {
   ensure_install_dir
   install_source
   ensure_env_file "$ENV_FILE"
+  # Record the installed release so the web UI can compare it with the latest
+  # published one. The VERSION file stays for humans and CLI tooling.
+  set_env_value "$ENV_FILE" "TINYCLOUD_VERSION" "$VERSION"
 
   info "Validating the production compose file"
   compose config --quiet

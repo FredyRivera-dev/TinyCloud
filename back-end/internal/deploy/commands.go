@@ -68,14 +68,18 @@ func (p *Pipeline) runCommand(ctx context.Context, command deployments.Command) 
 	cancel()
 	<-done
 
+	// Record the outcome with a detached context: runCtx is cancelled when the
+	// lease is lost, but the final state write still has to be attempted.
+	finalCtx, finalCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer finalCancel()
 	if err != nil {
 		log.Error("runtime command failed", "error", err)
-		if failErr := p.store.FailCommand(context.Background(), command.ID, p.cfg.DeployerID, err.Error(), commandRetryDelay); failErr != nil {
+		if failErr := p.store.FailCommand(finalCtx, command.ID, p.cfg.DeployerID, err.Error(), commandRetryDelay); failErr != nil {
 			log.Warn("could not record command failure", "error", failErr)
 		}
 		return
 	}
-	if err := p.store.CompleteCommand(context.Background(), command.ID, p.cfg.DeployerID); err != nil {
+	if err := p.store.CompleteCommand(finalCtx, command.ID, p.cfg.DeployerID); err != nil {
 		log.Warn("could not record command result", "error", err)
 		return
 	}

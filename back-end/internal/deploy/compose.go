@@ -361,7 +361,7 @@ func normalizeVolumes(service map[string]any, name string) error {
 		case string:
 			parts := strings.Split(value, ":")
 			if len(parts) < 2 {
-				return fmt.Errorf("service %s has an anonymous volume at %q; use a named volume so TinyCloud can manage its size and backup", name, value)
+				return fmt.Errorf("service %s has an anonymous volume at %q; use a named volume instead", name, value)
 			}
 			source := parts[0]
 			if !composeNamePattern.MatchString(source) || strings.HasPrefix(source, ".") || strings.HasPrefix(source, "/") || strings.HasPrefix(source, "~") {
@@ -383,7 +383,7 @@ func normalizeVolumes(service map[string]any, name string) error {
 				return fmt.Errorf("service %s bind-mounts host path %q; only named volumes and tmpfs are allowed. Use a named volume and copy the data into it", name, source)
 			}
 			if source == "" || !composeNamePattern.MatchString(source) {
-				return fmt.Errorf("service %s has an anonymous or invalid volume source; use a named volume so TinyCloud can manage its size and backup", name)
+				return fmt.Errorf("service %s has an anonymous or invalid volume source; use a named volume instead", name)
 			}
 			if _, exists := value["volume"]; !exists {
 				return fmt.Errorf("service %s volume %s must be declared as a named volume", name, source)
@@ -557,6 +557,9 @@ func applyResources(service map[string]any, config ServiceConfig, managed bool) 
 		service["mem_limit"] = config.Resources.Memory
 		service["mem_reservation"] = config.Resources.Memory
 	}
+	// resources.storage is declarative metadata. TinyCloud does not enforce
+	// disk quotas, so nothing is applied here; the change plan tells the
+	// operator that the policy is recorded but not enforced.
 }
 
 func addLabels(service map[string]any, projectID, projectSlug, deploymentID, name string) {

@@ -43,7 +43,10 @@ type Service struct {
 	platformNetwork string
 	logger          *slog.Logger
 
-	mu sync.Mutex
+	// accountLocks serializes Cloudflare mutations per account. Operations on
+	// different accounts proceed in parallel and no lock is held while
+	// serving unrelated requests.
+	accountLocks *keyedMutex
 
 	usageMu    sync.Mutex
 	usageCache map[int]usageCacheEntry
@@ -123,6 +126,7 @@ func NewService(
 		ingressNetwork:  ingressNetwork,
 		platformNetwork: platformNetwork,
 		logger:          logger,
+		accountLocks:    &keyedMutex{locks: make(map[string]*keyedLock)},
 		usageCache:      make(map[int]usageCacheEntry),
 		analyticsCache:  make(map[string]analyticsCacheEntry),
 		requestsCache:   make(map[string]requestsCacheEntry),
@@ -157,13 +161,12 @@ func (s *Service) Link(ctx context.Context, params LinkParams) (LinkResult, erro
 		return LinkResult{}, fmt.Errorf("%w: %v", ErrInvalidDomain, err)
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	zone, token, tokenProvided, err := s.resolveZone(ctx, strings.TrimSpace(params.APIToken), domainName)
 	if err != nil {
 		return LinkResult{}, err
 	}
+	unlock := s.accountLocks.Lock(zone.Account.ID)
+	defer unlock()
 	if zone.Status != "active" {
 		return LinkResult{}, fmt.Errorf("%w: %s is %s", ErrZoneInactive, zone.Name, zone.Status)
 	}
@@ -217,8 +220,13 @@ func (s *Service) Link(ctx context.Context, params LinkParams) (LinkResult, erro
 	}
 
 	cleanupDNS := func() {
-		if createdDNS {
-			_ = s.cf.DeleteDNSRecord(context.Background(), token, zone.ID, dnsRecordID)
+		if !createdDNS {
+			return
+		}
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		if err := s.cf.DeleteDNSRecord(cleanupCtx, token, zone.ID, dnsRecordID); err != nil {
+			s.logger.Warn("domain link cleanup could not delete DNS record", "hostname", hostname, "error", err)
 		}
 	}
 
@@ -262,31 +270,49 @@ func (s *Service) Link(ctx context.Context, params LinkParams) (LinkResult, erro
 	if err != nil {
 		cleanupDNS()
 		if !accountExists {
-			_ = s.store.DeleteAccount(context.Background(), account.ID)
-			_ = s.cf.DeleteTunnel(context.Background(), token, zone.Account.ID, tunnel.ID)
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			if delErr := s.store.DeleteAccount(cleanupCtx, account.ID); delErr != nil {
+				s.logger.Error("domain link cleanup could not delete account", "account_id", account.ID, "error", delErr)
+			}
+			if delErr := s.cf.DeleteTunnel(cleanupCtx, token, zone.Account.ID, tunnel.ID); delErr != nil {
+				s.logger.Warn("domain link cleanup could not delete tunnel", "tunnel_id", tunnel.ID, "error", delErr)
+			}
+			cancel()
 		}
 		return LinkResult{}, err
 	}
 
+	// Undo the domain row and, when the account already existed, re-publish
+	// ingress without it: the failed sync may have left the new hostname
+	// pointing at a route that no longer exists.
+	cleanupDomain := func() {
+		cleanupDNS()
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if delErr := s.store.DeleteDomain(cleanupCtx, domain.ID); delErr != nil {
+			s.logger.Error("domain link cleanup could not delete domain", "domain_id", domain.ID, "error", delErr)
+		}
+		if !accountExists {
+			if delErr := s.store.DeleteAccount(cleanupCtx, account.ID); delErr != nil {
+				s.logger.Error("domain link cleanup could not delete account", "account_id", account.ID, "error", delErr)
+			}
+			if delErr := s.cf.DeleteTunnel(cleanupCtx, token, zone.Account.ID, tunnel.ID); delErr != nil {
+				s.logger.Warn("domain link cleanup could not delete tunnel", "tunnel_id", tunnel.ID, "error", delErr)
+			}
+			return
+		}
+		s.repairAccount(ctx, account.ID, token)
+	}
+
 	refreshed, err := s.store.AccountByID(ctx, account.ID)
 	if err != nil {
-		cleanupDNS()
-		_ = s.store.DeleteDomain(context.Background(), domain.ID)
-		if !accountExists {
-			_ = s.store.DeleteAccount(context.Background(), account.ID)
-			_ = s.cf.DeleteTunnel(context.Background(), token, zone.Account.ID, tunnel.ID)
-		}
+		cleanupDomain()
 		return LinkResult{}, err
 	}
 
 	warnings, err := s.syncAccount(ctx, refreshed, token)
 	if err != nil {
-		cleanupDNS()
-		_ = s.store.DeleteDomain(context.Background(), domain.ID)
-		if !accountExists {
-			_ = s.store.DeleteAccount(context.Background(), account.ID)
-			_ = s.cf.DeleteTunnel(context.Background(), token, zone.Account.ID, tunnel.ID)
-		}
+		cleanupDomain()
 		return LinkResult{}, err
 	}
 
@@ -302,9 +328,6 @@ func (s *Service) Link(ctx context.Context, params LinkParams) (LinkResult, erro
 }
 
 func (s *Service) Sync(ctx context.Context, domainID string) (LinkResult, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	domain, err := s.store.DomainByID(ctx, domainID)
 	if err != nil {
 		return LinkResult{}, err
@@ -313,6 +336,8 @@ func (s *Service) Sync(ctx context.Context, domainID string) (LinkResult, error)
 	if err != nil {
 		return LinkResult{}, err
 	}
+	unlock := s.accountLocks.Lock(account.ID)
+	defer unlock()
 	token, err := s.decrypt(account.APITokenEnc)
 	if err != nil {
 		return LinkResult{}, err
@@ -333,9 +358,6 @@ func (s *Service) Sync(ctx context.Context, domainID string) (LinkResult, error)
 }
 
 func (s *Service) Unlink(ctx context.Context, domainID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	domain, err := s.store.DomainByID(ctx, domainID)
 	if err != nil {
 		return err
@@ -344,6 +366,8 @@ func (s *Service) Unlink(ctx context.Context, domainID string) error {
 	if err != nil {
 		return err
 	}
+	unlock := s.accountLocks.Lock(account.ID)
+	defer unlock()
 	token, err := s.decrypt(account.APITokenEnc)
 	if err != nil {
 		return err
@@ -401,32 +425,51 @@ func (s *Service) Reconcile(ctx context.Context) {
 		s.logger.Error("domain reconcile failed to list accounts", "error", err)
 		return
 	}
-	if len(accounts) == 0 {
-		return
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	for _, account := range accounts {
 		if len(account.Domains) == 0 {
 			continue
 		}
-		accountCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		token, err := s.decrypt(account.APITokenEnc)
-		if err != nil {
-			cancel()
-			s.logger.Error("domain reconcile could not decrypt token", "account_id", account.ID, "error", err)
-			continue
+		s.reconcileAccount(ctx, account)
+	}
+}
+
+// ReconcileLoop keeps ingress and DNS in sync while the API is running, not
+// just at startup.
+func (s *Service) ReconcileLoop(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = 5 * time.Minute
+	}
+	s.Reconcile(ctx)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.Reconcile(ctx)
 		}
-		warnings, err := s.syncAccount(accountCtx, account, token)
-		cancel()
-		if err != nil {
-			s.logger.Error("domain reconcile failed", "account_id", account.ID, "error", err)
-			continue
-		}
-		for _, warning := range warnings {
-			s.logger.Warn("domain reconcile warning", "account_id", account.ID, "warning", warning)
-		}
+	}
+}
+
+func (s *Service) reconcileAccount(ctx context.Context, account Account) {
+	unlock := s.accountLocks.Lock(account.ID)
+	defer unlock()
+
+	accountCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	token, err := s.decrypt(account.APITokenEnc)
+	if err != nil {
+		s.logger.Error("domain reconcile could not decrypt token", "account_id", account.ID, "error", err)
+		return
+	}
+	warnings, err := s.syncAccount(accountCtx, account, token)
+	if err != nil {
+		s.logger.Error("domain reconcile failed", "account_id", account.ID, "error", err)
+		return
+	}
+	for _, warning := range warnings {
+		s.logger.Warn("domain reconcile warning", "account_id", account.ID, "warning", warning)
 	}
 }
 
@@ -450,6 +493,12 @@ func (s *Service) syncAccount(ctx context.Context, account Account, token string
 	expected := tunnel.ID + ".cfargotunnel.com"
 	for _, domain := range account.Domains {
 		for _, route := range domain.Routes {
+			// Routes marked removing are already out of the ingress. Their DNS
+			// record is deleted by the caller; recreating or updating it here
+			// would keep stale hostnames alive forever.
+			if route.State == "removing" {
+				continue
+			}
 			record, err := s.cf.FindDNSRecord(ctx, token, domain.ZoneID, route.Hostname)
 			if err != nil {
 				return nil, err
@@ -669,6 +718,31 @@ func (s *Service) decrypt(encrypted []byte) (string, error) {
 	return token, nil
 }
 
+// repairAccount re-publishes ingress after a failed Link cleanup. It is
+// detached from the request context because the cleanup still matters when the
+// client is gone, and it retries a few times before giving up. The caller must
+// hold the account lock.
+func (s *Service) repairAccount(ctx context.Context, accountID, token string) {
+	repairCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	for attempt := 1; attempt <= 3; attempt++ {
+		account, err := s.store.AccountByID(repairCtx, accountID)
+		if err != nil {
+			s.logger.Error("domain link cleanup could not reload account", "account_id", accountID, "error", err)
+			return
+		}
+		if _, err := s.syncAccount(repairCtx, account, token); err == nil {
+			return
+		} else {
+			s.logger.Warn("domain link cleanup could not repair ingress", "account_id", accountID, "attempt", attempt, "error", err)
+		}
+		if !sleepContext(repairCtx, time.Second) {
+			return
+		}
+	}
+	s.logger.Error("domain link cleanup left ingress unrepaired", "account_id", accountID)
+}
+
 func (s *Service) deleteTunnelWithRetry(ctx context.Context, token string, account Account) error {
 	var lastErr error
 	for attempt := 0; attempt < 5; attempt++ {
@@ -720,6 +794,40 @@ func findDomain(account Account, domainID string) (Domain, bool) {
 func startOfDayUTC(value time.Time) time.Time {
 	year, month, day := value.UTC().Date()
 	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+}
+
+// keyedMutex serializes work per key (a Cloudflare account) without a global
+// lock. Entries are removed when the last user finishes.
+type keyedMutex struct {
+	mu    sync.Mutex
+	locks map[string]*keyedLock
+}
+
+type keyedLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+func (k *keyedMutex) Lock(key string) func() {
+	k.mu.Lock()
+	lock := k.locks[key]
+	if lock == nil {
+		lock = &keyedLock{}
+		k.locks[key] = lock
+	}
+	lock.refs++
+	k.mu.Unlock()
+
+	lock.mu.Lock()
+	return func() {
+		lock.mu.Unlock()
+		k.mu.Lock()
+		lock.refs--
+		if lock.refs == 0 {
+			delete(k.locks, key)
+		}
+		k.mu.Unlock()
+	}
 }
 
 func sleepContext(ctx context.Context, duration time.Duration) bool {

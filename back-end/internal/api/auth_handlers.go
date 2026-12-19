@@ -31,9 +31,20 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ip := clientIP(r)
+	limiterKey := strings.ToLower(identifier)
+	if allowed, retryAfter := s.authLimiter.Allow(ip, limiterKey); !allowed {
+		writeRateLimited(w, retryAfter)
+		return
+	}
+
 	user, hash, err := s.users.FindForLogin(r.Context(), identifier)
 	if err != nil {
 		if errors.Is(err, users.ErrNotFound) {
+			// Spend the same bcrypt work as a real check so the response time
+			// does not reveal whether the account exists.
+			auth.CheckPasswordDummy(req.Password)
+			s.authLimiter.Fail(ip, limiterKey)
 			writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid credentials")
 			return
 		}
@@ -42,9 +53,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !auth.CheckPassword(hash, req.Password) {
+		s.authLimiter.Fail(ip, limiterKey)
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid credentials")
 		return
 	}
+	s.authLimiter.Success(ip, limiterKey)
 
 	token, err := s.auth.Sign(user.ID, user.Role)
 	if err != nil {

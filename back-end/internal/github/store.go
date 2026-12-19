@@ -602,18 +602,30 @@ func (s *Store) ListProjectSources(ctx context.Context) ([]ProjectSource, error)
 	return out, rows.Err()
 }
 
+// RecordDelivery claims a webhook delivery. A delivery that was never fully
+// processed (for example because the process crashed or the deployment could
+// not be queued) is reclaimed so GitHub's retry can finish it; a processed
+// delivery is ignored.
 func (s *Store) RecordDelivery(ctx context.Context, d Delivery) (bool, error) {
-	tag, err := s.db.Exec(ctx, `
+	var deliveryID string
+	err := s.db.QueryRow(ctx, `
 		INSERT INTO github_webhook_deliveries
 			(delivery_id, event, action, installation_id, repo_id, ref, after_sha, status)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		ON CONFLICT (delivery_id) DO NOTHING`,
+		ON CONFLICT (delivery_id) DO UPDATE SET
+			status = 'received',
+			received_at = now()
+		WHERE github_webhook_deliveries.status <> 'processed'
+		RETURNING delivery_id`,
 		d.DeliveryID, d.Event, d.Action, d.InstallationID, d.RepoID, d.Ref, d.AfterSHA, d.Status,
-	)
+	).Scan(&deliveryID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
-	return tag.RowsAffected() > 0, nil
+	return true, nil
 }
 
 func (s *Store) SetDeliveryStatus(ctx context.Context, deliveryID, status string) error {

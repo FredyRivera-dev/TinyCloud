@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"tinycloud/backend/internal/deployments"
 	"tinycloud/backend/internal/github"
@@ -216,7 +218,8 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "Could not read webhook body")
 		return
 	}
-	if err := s.github.HandleWebhook(r.Context(), event, delivery, signature, body); err != nil {
+	result, err := s.github.HandleWebhook(r.Context(), event, delivery, signature, body)
+	if err != nil {
 		if errors.Is(err, github.ErrInvalidSignature) {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid webhook signature")
 			return
@@ -229,8 +232,23 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "Could not process webhook")
 		return
 	}
-	if event == "push" {
-		s.enqueuePushDeployment(r, body)
+	if result.Pending {
+		// The delivery stays received until the deployment is queued. If the
+		// enqueue fails it is removed so GitHub's retry can try again.
+		if err := s.enqueuePushDeployment(r, result.DeliveryID, body); err != nil {
+			s.logger.Error("enqueue push deployment failed", "error", err, "delivery", result.DeliveryID)
+			abandonCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+			if abandonErr := s.github.AbandonDelivery(abandonCtx, result.DeliveryID); abandonErr != nil {
+				s.logger.Error("could not release github delivery for retry", "error", abandonErr, "delivery", result.DeliveryID)
+			}
+			cancel()
+			writeError(w, http.StatusInternalServerError, "internal", "Could not process webhook")
+			return
+		}
+		if err := s.github.CompleteDelivery(r.Context(), result.DeliveryID); err != nil {
+			// A retry is safe: the delivery id deduplicates the enqueue.
+			s.logger.Error("could not mark github delivery processed", "error", err, "delivery", result.DeliveryID)
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -255,7 +273,7 @@ func isGeneratedConfigCommit(commit *pushHeadCommit) bool {
 		len(commit.Modified) == 0 && len(commit.Removed) == 0
 }
 
-func (s *Server) enqueuePushDeployment(r *http.Request, body []byte) {
+func (s *Server) enqueuePushDeployment(r *http.Request, deliveryID string, body []byte) error {
 	var payload struct {
 		Ref        string          `json:"ref"`
 		After      string          `json:"after"`
@@ -264,11 +282,12 @@ func (s *Server) enqueuePushDeployment(r *http.Request, body []byte) {
 			ID int64 `json:"id"`
 		} `json:"repository"`
 	}
-	if err := json.Unmarshal(body, &payload); err != nil || payload.Repository == nil {
-		return
+	if err := json.Unmarshal(body, &payload); err != nil {
+		// Nothing can be deployed from a malformed payload.
+		return nil
 	}
-	if !strings.HasPrefix(payload.Ref, "refs/heads/") || payload.After == "" {
-		return
+	if payload.Repository == nil || !strings.HasPrefix(payload.Ref, "refs/heads/") || payload.After == "" {
+		return nil
 	}
 	branch := strings.TrimPrefix(payload.Ref, "refs/heads/")
 	message := ""
@@ -277,24 +296,24 @@ func (s *Server) enqueuePushDeployment(r *http.Request, body []byte) {
 	}
 	if isGeneratedConfigCommit(payload.HeadCommit) {
 		s.logger.Info("push ignored because TinyCloud created tinycloud.json while linking", "repo_id", payload.Repository.ID, "branch", branch, "sha", payload.After)
-		return
+		return nil
 	}
-	deployment, ok, err := s.deployments.EnqueuePush(r.Context(), payload.Repository.ID, branch, payload.After, message)
+	deployment, ok, err := s.deployments.EnqueuePush(r.Context(), payload.Repository.ID, branch, payload.After, message, deliveryID)
 	if errors.Is(err, deployments.ErrProjectPaused) {
 		s.logger.Info("push ignored because the project is paused", "repo_id", payload.Repository.ID, "branch", branch, "sha", payload.After)
-		return
+		return nil
 	}
 	if err != nil {
-		s.logger.Error("enqueue push deployment failed", "error", err, "repo_id", payload.Repository.ID, "branch", branch)
-		return
+		return err
 	}
 	if !ok {
-		return
+		return nil
 	}
 	if err := s.github.CommitStatus(r.Context(), deployment.ProjectID, deployment.ID, deployment.CommitSHA, "pending", "TinyCloud deployment queued"); err != nil {
 		s.logger.Warn("could not publish commit status", "error", err, "deployment_id", deployment.ID)
 	}
 	s.logger.Info("push deployment queued", "deployment_id", deployment.ID, "project_id", deployment.ProjectID, "sha", payload.After)
+	return nil
 }
 
 func (s *Server) handleGetProjectSource(w http.ResponseWriter, r *http.Request) {

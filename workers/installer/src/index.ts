@@ -91,6 +91,51 @@ function textResponse(
   });
 }
 
+function jsonResponse(
+  body: unknown,
+  status: number,
+  headers: Record<string, string> = {},
+): Response {
+  return new Response(`${JSON.stringify(body)}\n`, {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      // Release metadata is public and read only, so any origin may read it.
+      "Access-Control-Allow-Origin": "*",
+      ...headers,
+    },
+  });
+}
+
+export interface ReleaseInfo {
+  version: string;
+  tag: string;
+  release_url: string;
+  installers: Record<InstallerKind, string>;
+  update: Record<InstallerKind, string>;
+}
+
+export function releaseInfo(
+  origin: string,
+  repo: string,
+  version: string,
+): ReleaseInfo {
+  return {
+    version,
+    tag: `v${version}`,
+    release_url: `https://github.com/${repo}/releases/tag/v${version}`,
+    installers: {
+      full: `${origin}/installer/full`,
+      cli: `${origin}/installer/cli`,
+    },
+    update: {
+      full: `curl -fsSL ${origin}/installer/full | bash`,
+      cli: `curl -fsSL ${origin}/installer/cli | bash`,
+    },
+  };
+}
+
 export function parseLatestReleaseLocation(location: string | null): string | null {
   if (!location) return null;
   let pathname: string;
@@ -175,6 +220,24 @@ export default {
     }
 
     const repo = env.GITHUB_REPO?.trim() || DEFAULT_REPO;
+
+    // Public release metadata for the TinyCloud web UI. The API of each
+    // instance proxies it and compares it with the installed version; it is
+    // intentionally unauthenticated because it only exposes public releases.
+    if (url.pathname === "/releases/latest") {
+      if (!REPO_PATTERN.test(repo)) {
+        return jsonResponse({ error: "installer_misconfigured" }, 500);
+      }
+      const version = await latestReleaseVersion(repo);
+      if (!version) {
+        return jsonResponse({ error: "release_unavailable" }, 503, {
+          "Cache-Control": "public, max-age=30",
+        });
+      }
+      return jsonResponse(releaseInfo(url.origin, repo, version), 200, {
+        "Cache-Control": "public, max-age=300",
+      });
+    }
 
     const kind = parseInstallerPath(url.pathname);
     if (!kind) {
