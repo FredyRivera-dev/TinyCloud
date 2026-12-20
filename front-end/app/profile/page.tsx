@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAuthStore } from "@/lib/auth-store";
-import { getMe, getProfileGitHub, updateMe, validateUsername, type GitHubProfileStatus } from "@/lib/api";
+import { getMe, getProfileGitHub, updateMe, validateEmail, validateUsername, type GitHubProfileStatus } from "@/lib/api";
 import { AppSidebar } from "@/components/layout/AppSidebar";
 import { AppHeader } from "@/components/layout/AppHeader";
 import { GithubLinkedAccounts } from "@/components/github/GithubLinkedAccounts";
@@ -24,6 +24,7 @@ function FloatingField({
   error,
   maxLength,
   disabled,
+  type = "text",
 }: {
   id: string;
   label: string;
@@ -33,13 +34,14 @@ function FloatingField({
   error?: string | null;
   maxLength?: number;
   disabled?: boolean;
+  type?: string;
 }) {
   return (
     <div className="space-y-1.5">
       <div className="relative">
         <Input
           id={id}
-          type="text"
+          type={type}
           autoComplete="off"
           placeholder=" "
           value={value}
@@ -81,7 +83,9 @@ export default function ProfilePage() {
   const [displayName, setDisplayName] = useState("");
   const [editName, setEditName] = useState("");
   const [editUsername, setEditUsername] = useState("");
+  const [editEmail, setEditEmail] = useState("");
   const [usernameError, setUsernameError] = useState<string | null>(null);
+  const [emailError, setEmailError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -106,6 +110,7 @@ export default function ProfilePage() {
         setDisplayName(me.display_name);
         setEditName(me.display_name);
         setEditUsername(me.username);
+        setEditEmail(me.email ?? "");
         setProfile({ email: me.email ?? "", username: me.username, displayName: me.display_name });
       })
       .catch(() => router.replace("/login"))
@@ -128,20 +133,36 @@ export default function ProfilePage() {
       setFormError("Display name is required");
       return;
     }
+    const isAdmin = role === "admin";
+    if (isAdmin) {
+      const eErr = validateEmail(editEmail.trim());
+      if (eErr) {
+        setEmailError(eErr);
+        return;
+      }
+      setEmailError(null);
+    }
     setFormError(null);
     setSaved(false);
     setSaving(true);
     try {
-      const me = await updateMe({ username: editUsername.trim().toLowerCase(), display_name: editName.trim() });
+      const me = await updateMe({
+        username: editUsername.trim().toLowerCase(),
+        display_name: editName.trim(),
+        ...(isAdmin ? { email: editEmail.trim().toLowerCase() } : {}),
+      });
       setUsername(me.username);
       setDisplayName(me.display_name);
       setEditUsername(me.username);
       setEditName(me.display_name);
+      setEmail(me.email ?? "");
+      setEditEmail(me.email ?? "");
       setProfile({ email: me.email ?? "", username: me.username, displayName: me.display_name });
       setSaved(true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to update profile";
       if (msg.toLowerCase().includes("username")) setUsernameError(msg);
+      else if (msg.toLowerCase().includes("email")) setEmailError(msg);
       else setFormError(msg);
     } finally {
       setSaving(false);
@@ -196,7 +217,7 @@ export default function ProfilePage() {
                   <div className="space-y-1">
                     <h3 className="text-base font-semibold tracking-tight">Edit profile</h3>
                     <p className="text-xs text-muted-foreground">
-                      Your display name and username. The username is also used to sign in, and only you and admins can see your email.
+                      Your display name, username and, for admins, the account email. The username is also used to sign in, and only you and admins can see your email.
                     </p>
                   </div>
                   <form onSubmit={handleSubmit} className="space-y-4">
@@ -220,6 +241,22 @@ export default function ProfilePage() {
                       error={usernameError}
                       disabled={saving}
                     />
+                    {role === "admin" && (
+                      <FloatingField
+                        id="profile-email"
+                        label="Email"
+                        type="email"
+                        value={editEmail}
+                        onChange={(v) => {
+                          setEditEmail(v);
+                          if (emailError) setEmailError(null);
+                        }}
+                        hint="Used to sign in and to receive notifications."
+                        error={emailError}
+                        maxLength={254}
+                        disabled={saving}
+                      />
+                    )}
                     {formError && <p className="text-xs text-destructive">{formError}</p>}
                     {saved && <p className="text-xs text-emerald-500">Profile updated</p>}
                     <Button type="submit" disabled={saving}>

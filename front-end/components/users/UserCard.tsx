@@ -5,14 +5,16 @@ import type { User } from "@/lib/api";
 import { useAuthStore } from "@/lib/auth-store";
 import { UserAvatar } from "@/components/users/UserAvatar";
 import Link from "next/link";
-import { Trash } from "iconoir-react";
+import { EditPencil, Trash } from "iconoir-react";
 
 type Props = {
   user: User;
   onDelete: (u: User) => void;
+  /** Omitted for accounts that cannot be edited from this panel. */
+  onEdit?: (u: User) => void;
 };
 
-export function UserCard({ user, onDelete }: Props) {
+export function UserCard({ user, onDelete, onEdit }: Props) {
   const currentUsername = useAuthStore((s) => s.username);
   const isSelf = user.username === currentUsername;
 
@@ -35,9 +37,24 @@ export function UserCard({ user, onDelete }: Props) {
           {user.email ? ` · ${user.email}` : ""}
         </div>
       </Link>
+      {user.disabled_at && (
+        <span className="shrink-0 rounded-md bg-destructive/10 px-2 py-1 text-xs font-medium text-destructive">
+          Disabled
+        </span>
+      )}
       <span className="shrink-0 text-xs capitalize text-muted-foreground sm:hidden">{user.role}</span>
       <span className="hidden sm:inline-flex rounded-md bg-muted px-2 py-1 text-xs capitalize text-muted-foreground">{user.role}</span>
       <div className="flex shrink-0 items-center gap-1">
+        {!isSelf && onEdit && (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            onClick={() => onEdit(user)}
+            aria-label={`Edit @${user.username}`}
+          >
+            <EditPencil className="h-4 w-4" />
+          </Button>
+        )}
         {!isSelf && (
           <Button
             variant="ghost"

@@ -22,6 +22,10 @@ const DeleteUserDialog = dynamic(
   () => import("@/components/users/DeleteUserDialog").then((m) => m.DeleteUserDialog),
   { ssr: false }
 );
+const EditUserDialog = dynamic(
+  () => import("@/components/users/EditUserDialog").then((m) => m.EditUserDialog),
+  { ssr: false }
+);
 
 export default function UsersPage() {
   const router = useRouter();
@@ -31,6 +35,7 @@ export default function UsersPage() {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<User | null>(null);
+  const [editTarget, setEditTarget] = useState<User | null>(null);
   const [search, setSearch] = useState("");
 
   useEffect(() => {
@@ -114,7 +119,7 @@ export default function UsersPage() {
             ) : (
               <div className="space-y-2">
                 {filtered.map((u) => (
-                  <UserCard key={u.id} user={u} onDelete={setDeleteTarget} />
+                  <UserCard key={u.id} user={u} onDelete={setDeleteTarget} onEdit={setEditTarget} />
                 ))}
               </div>
             )}
@@ -123,6 +128,13 @@ export default function UsersPage() {
       </div>
       <CreateUserDialog open={createOpen} onOpenChange={setCreateOpen} onCreated={(u) => setUsers((prev) => [...prev, u])} />
       <DeleteUserDialog target={deleteTarget} onOpenChange={(o) => !o && setDeleteTarget(null)} onDeleted={(id) => setUsers((prev) => prev.filter((x) => x.id !== id))} />
+      {editTarget && (
+        <EditUserDialog
+          target={editTarget}
+          onOpenChange={(o) => !o && setEditTarget(null)}
+          onUpdated={(u) => setUsers((prev) => prev.map((x) => (x.id === u.id ? u : x)))}
+        />
+      )}
     </div>
   );
 }

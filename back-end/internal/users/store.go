@@ -13,24 +13,30 @@ import (
 )
 
 var (
-	ErrNotFound      = errors.New("user not found")
-	ErrEmailTaken    = errors.New("email already exists")
-	ErrUsernameTaken = errors.New("username already exists")
-	ErrLastAdmin     = errors.New("cannot delete the last admin")
-	ErrSetupComplete = errors.New("setup already completed")
+	ErrNotFound       = errors.New("user not found")
+	ErrEmailTaken     = errors.New("email already exists")
+	ErrUsernameTaken  = errors.New("username already exists")
+	ErrLastAdmin      = errors.New("cannot delete the last admin")
+	ErrAdminProtected = errors.New("admin accounts cannot be edited from the user panel")
+	ErrSetupComplete  = errors.New("setup already completed")
 )
 
 // setupLockID serializes concurrent first-run setup attempts so two requests
 // cannot both create an administrator.
 const setupLockID int64 = 727274849
 
+// adminLockID serializes changes that can remove an active administrator
+// (disable and delete).
+const adminLockID int64 = 727274850
+
 type User struct {
-	ID          string    `json:"id"`
-	Email       string    `json:"email,omitempty"`
-	Username    string    `json:"username"`
-	DisplayName string    `json:"display_name"`
-	Role        string    `json:"role"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID          string     `json:"id"`
+	Email       string     `json:"email,omitempty"`
+	Username    string     `json:"username"`
+	DisplayName string     `json:"display_name"`
+	Role        string     `json:"role"`
+	CreatedAt   time.Time  `json:"created_at"`
+	DisabledAt  *time.Time `json:"disabled_at,omitempty"`
 }
 
 type Store struct {
@@ -44,9 +50,9 @@ func NewStore(db *pgxpool.Pool) *Store {
 func (s *Store) ByID(ctx context.Context, id string) (User, error) {
 	var u User
 	err := s.db.QueryRow(ctx, `
-		SELECT id, email, username, display_name, role, created_at
+		SELECT id, email, username, display_name, role, created_at, disabled_at
 		FROM users WHERE id = $1`, id,
-	).Scan(&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.Role, &u.CreatedAt)
+	).Scan(&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.Role, &u.CreatedAt, &u.DisabledAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
@@ -56,9 +62,9 @@ func (s *Store) ByID(ctx context.Context, id string) (User, error) {
 func (s *Store) ByUsername(ctx context.Context, username string) (User, error) {
 	var u User
 	err := s.db.QueryRow(ctx, `
-		SELECT id, email, username, display_name, role, created_at
+		SELECT id, email, username, display_name, role, created_at, disabled_at
 		FROM users WHERE username = lower($1) LIMIT 1`, username,
-	).Scan(&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.Role, &u.CreatedAt)
+	).Scan(&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.Role, &u.CreatedAt, &u.DisabledAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
@@ -70,11 +76,11 @@ func (s *Store) FindForLogin(ctx context.Context, identifier string) (User, stri
 	var u User
 	var hash string
 	err := s.db.QueryRow(ctx, `
-		SELECT id, email, username, display_name, role, created_at, password_hash
+		SELECT id, email, username, display_name, role, created_at, disabled_at, password_hash
 		FROM users
 		WHERE email = lower($1) OR username = lower($1)
 		LIMIT 1`, identifier,
-	).Scan(&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.Role, &u.CreatedAt, &hash)
+	).Scan(&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.Role, &u.CreatedAt, &u.DisabledAt, &hash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, "", ErrNotFound
 	}
@@ -84,7 +90,7 @@ func (s *Store) FindForLogin(ctx context.Context, identifier string) (User, stri
 // List is the admin listing: it includes emails.
 func (s *Store) List(ctx context.Context, q string, limit, offset int) ([]User, error) {
 	rows, err := s.db.Query(ctx, `
-		SELECT id, email, username, display_name, role, created_at
+		SELECT id, email, username, display_name, role, created_at, disabled_at
 		FROM users
 		WHERE $1 = '' OR email ILIKE '%' || $1 || '%'
 		   OR username ILIKE '%' || $1 || '%' OR display_name ILIKE '%' || $1 || '%'
@@ -98,7 +104,7 @@ func (s *Store) List(ctx context.Context, q string, limit, offset int) ([]User, 
 	out := make([]User, 0, limit)
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.Role, &u.CreatedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.Role, &u.CreatedAt, &u.DisabledAt); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
@@ -107,12 +113,13 @@ func (s *Store) List(ctx context.Context, q string, limit, offset int) ([]User, 
 }
 
 // Search is the authenticated, privacy-safe user search used to add project
-// members. It never returns emails.
+// members. It never returns emails, and disabled accounts cannot be added.
 func (s *Store) Search(ctx context.Context, q string, limit int) ([]User, error) {
 	rows, err := s.db.Query(ctx, `
 		SELECT id, username, display_name, role, created_at
 		FROM users
-		WHERE $1 = '' OR username ILIKE '%' || $1 || '%' OR display_name ILIKE '%' || $1 || '%'
+		WHERE disabled_at IS NULL
+		  AND ($1 = '' OR username ILIKE '%' || $1 || '%' OR display_name ILIKE '%' || $1 || '%')
 		ORDER BY username ASC
 		LIMIT $2`, q, limit)
 	if err != nil {
@@ -136,31 +143,89 @@ func (s *Store) Create(ctx context.Context, email, username, displayName, passwo
 	err := s.db.QueryRow(ctx, `
 		INSERT INTO users (id, email, username, display_name, password_hash, role)
 		VALUES ($1, lower($2), lower($3), $4, $5, $6)
-		RETURNING id, email, username, display_name, role, created_at`,
+		RETURNING id, email, username, display_name, role, created_at, disabled_at`,
 		uuid.NewString(), email, username, displayName, passwordHash, role,
-	).Scan(&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.Role, &u.CreatedAt)
+	).Scan(&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.Role, &u.CreatedAt, &u.DisabledAt)
 	if err != nil {
 		return User{}, mapUserError(err)
 	}
 	return u, nil
 }
 
-func (s *Store) UpdateProfile(ctx context.Context, id string, username, displayName *string) (User, error) {
+func (s *Store) UpdateProfile(ctx context.Context, id string, username, displayName, email *string) (User, error) {
 	var u User
 	err := s.db.QueryRow(ctx, `
 		UPDATE users SET
 			username = COALESCE($2, username),
 			display_name = COALESCE($3, display_name),
+			email = COALESCE($4, email),
 			updated_at = now()
 		WHERE id = $1
-		RETURNING id, email, username, display_name, role, created_at`,
-		id, username, displayName,
-	).Scan(&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.Role, &u.CreatedAt)
+		RETURNING id, email, username, display_name, role, created_at, disabled_at`,
+		id, username, displayName, email,
+	).Scan(&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.Role, &u.CreatedAt, &u.DisabledAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
 	if err != nil {
 		return User{}, mapUserError(err)
+	}
+	return u, nil
+}
+
+// AdminUpdateUser edits an account from the user panel. Emails of admin
+// accounts are protected, and disabling an administrator is serialized with
+// deletes so the instance always keeps one active admin.
+func (s *Store) AdminUpdateUser(ctx context.Context, id string, email *string, disabled *bool) (User, error) {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return User{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Same lock order as Delete: admin lock first, then the target row.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, adminLockID); err != nil {
+		return User{}, err
+	}
+	var role string
+	var alreadyDisabled bool
+	if err := tx.QueryRow(ctx, `
+		SELECT role, disabled_at IS NOT NULL FROM users WHERE id = $1 FOR UPDATE`, id,
+	).Scan(&role, &alreadyDisabled); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return User{}, ErrNotFound
+		}
+		return User{}, err
+	}
+	if email != nil && role == "admin" {
+		return User{}, ErrAdminProtected
+	}
+	if disabled != nil && *disabled && !alreadyDisabled && role == "admin" {
+		var activeAdmins int
+		if err := tx.QueryRow(ctx, `
+			SELECT count(*)::int FROM users WHERE role = 'admin' AND disabled_at IS NULL`,
+		).Scan(&activeAdmins); err != nil {
+			return User{}, err
+		}
+		if activeAdmins <= 1 {
+			return User{}, ErrLastAdmin
+		}
+	}
+
+	var u User
+	if err := tx.QueryRow(ctx, `
+		UPDATE users SET
+			email = COALESCE($2, email),
+			disabled_at = CASE WHEN $3::boolean IS NULL THEN disabled_at
+			                   WHEN $3 THEN now() ELSE NULL END,
+			updated_at = now()
+		WHERE id = $1
+		RETURNING id, email, username, display_name, role, created_at, disabled_at`, id, email, disabled,
+	).Scan(&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.Role, &u.CreatedAt, &u.DisabledAt); err != nil {
+		return User{}, mapUserError(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return User{}, err
 	}
 	return u, nil
 }
@@ -174,6 +239,11 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// Serialize admin membership changes with AdminUpdateUser so a concurrent
+	// disable and delete cannot leave the instance without an active admin.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, adminLockID); err != nil {
+		return err
+	}
 	var role string
 	err = tx.QueryRow(ctx, `SELECT role FROM users WHERE id = $1 FOR UPDATE`, id).Scan(&role)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -237,9 +307,9 @@ func (s *Store) CreateFirstAdmin(ctx context.Context, email, username, displayNa
 	err = tx.QueryRow(ctx, `
 		INSERT INTO users (id, email, username, display_name, password_hash, role)
 		VALUES ($1, lower($2), lower($3), $4, $5, 'admin')
-		RETURNING id, email, username, display_name, role, created_at`,
+		RETURNING id, email, username, display_name, role, created_at, disabled_at`,
 		uuid.NewString(), email, username, displayName, passwordHash,
-	).Scan(&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.Role, &u.CreatedAt)
+	).Scan(&u.ID, &u.Email, &u.Username, &u.DisplayName, &u.Role, &u.CreatedAt, &u.DisabledAt)
 	if err != nil {
 		return User{}, mapUserError(err)
 	}

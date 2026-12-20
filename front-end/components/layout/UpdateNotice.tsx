@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { getVersionInfo, type VersionInfo } from "@/lib/api";
 import { usePolling } from "@/hooks/usePolling";
+import { useAuthStore } from "@/lib/auth-store";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -52,6 +53,7 @@ function CopyRow({ label, value }: { label: string; value: string }) {
  * running. It never updates anything: it only explains how to update.
  */
 export function UpdateNotice() {
+  const role = useAuthStore((s) => s.role);
   const [info, setInfo] = useState<VersionInfo | null>(null);
   const [dismissed, setDismissed] = useState<string | null>(() =>
     typeof window === "undefined" ? null : window.localStorage.getItem(DISMISSED_KEY),
@@ -67,17 +69,19 @@ export function UpdateNotice() {
   }, []);
 
   useEffect(() => {
+    if (role !== "admin") return;
     // Defer the first check so the effect only schedules work instead of
     // setting state synchronously during the render commit.
     const timer = window.setTimeout(() => void check(), 0);
     return () => window.clearTimeout(timer);
-  }, [check]);
+  }, [check, role]);
 
   // Keep checking while the app stays open, so a new release shows up
   // without a reload. The API caches the upstream lookup for a few minutes.
-  usePolling(check, 5 * 60 * 1000);
+  usePolling(check, 5 * 60 * 1000, role === "admin");
 
-  if (!info?.update_available || !info.latest || dismissed === info.latest) {
+  // Updating the instance is an operator task, so the notice is admin only.
+  if (role !== "admin" || !info?.update_available || !info.latest || dismissed === info.latest) {
     return null;
   }
 

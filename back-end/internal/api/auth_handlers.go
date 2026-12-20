@@ -57,6 +57,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid credentials")
 		return
 	}
+	if user.DisabledAt != nil {
+		writeError(w, http.StatusForbidden, "account_disabled", "This account has been disabled")
+		return
+	}
 	s.authLimiter.Success(ip, limiterKey)
 
 	token, err := s.auth.Sign(user.ID, user.Role)
@@ -87,12 +91,13 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username    *string `json:"username"`
 		DisplayName *string `json:"display_name"`
+		Email       *string `json:"email"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "Invalid request body")
 		return
 	}
-	if req.Username == nil && req.DisplayName == nil {
+	if req.Username == nil && req.DisplayName == nil && req.Email == nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "nothing to update")
 		return
 	}
@@ -115,10 +120,25 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 		}
 		displayName = &normalized
 	}
+	var email *string
+	if req.Email != nil {
+		if current.Role != "admin" {
+			writeError(w, http.StatusForbidden, "forbidden", "Only admins can change their email")
+			return
+		}
+		if err := validateEmail(*req.Email); err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		normalized := normalizeEmail(*req.Email)
+		email = &normalized
+	}
 
-	updated, err := s.users.UpdateProfile(r.Context(), current.ID, username, displayName)
+	updated, err := s.users.UpdateProfile(r.Context(), current.ID, username, displayName, email)
 	if err != nil {
 		switch {
+		case errors.Is(err, users.ErrEmailTaken):
+			writeError(w, http.StatusConflict, "conflict", "Email already exists")
 		case errors.Is(err, users.ErrUsernameTaken):
 			writeError(w, http.StatusConflict, "conflict", "Username already exists")
 		case errors.Is(err, users.ErrNotFound):

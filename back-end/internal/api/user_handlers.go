@@ -138,6 +138,70 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, user)
 }
 
+// handleAdminUpdateUser edits the email or the enabled state of an account
+// from the user panel. Admin accounts change their own email from Profile.
+func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
+	current := s.currentUser(r)
+	if current == nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid or expired token")
+		return
+	}
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+
+	var req struct {
+		Email    *string `json:"email"`
+		Disabled *bool   `json:"disabled"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "Invalid request body")
+		return
+	}
+	if req.Email == nil && req.Disabled == nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "nothing to update")
+		return
+	}
+	if id == current.ID {
+		if req.Disabled != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", "You cannot disable your own account")
+		} else {
+			writeError(w, http.StatusBadRequest, "bad_request", "Edit your own account from Profile")
+		}
+		return
+	}
+
+	var email *string
+	if req.Email != nil {
+		if err := validateEmail(*req.Email); err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		normalized := normalizeEmail(*req.Email)
+		email = &normalized
+	}
+
+	updated, err := s.users.AdminUpdateUser(r.Context(), id, email, req.Disabled)
+	if err != nil {
+		switch {
+		case errors.Is(err, users.ErrNotFound):
+			writeError(w, http.StatusNotFound, "not_found", "User not found")
+		case errors.Is(err, users.ErrAdminProtected):
+			writeError(w, http.StatusForbidden, "forbidden", "Admin accounts can only change their own email from Profile")
+		case errors.Is(err, users.ErrLastAdmin):
+			writeError(w, http.StatusConflict, "conflict", "The last active administrator cannot be disabled")
+		case errors.Is(err, users.ErrEmailTaken):
+			writeError(w, http.StatusConflict, "conflict", "Email already exists")
+		default:
+			s.logger.Error("update user failed", "error", err, "user_id", id)
+			writeError(w, http.StatusInternalServerError, "internal", "Internal server error")
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
 func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 	current := s.currentUser(r)
 	if current == nil {

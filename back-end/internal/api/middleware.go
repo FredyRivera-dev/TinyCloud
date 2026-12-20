@@ -45,6 +45,12 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid or expired token")
 			return
 		}
+		// A disabled account loses its open sessions immediately: every
+		// request reloads the user from the database.
+		if user.DisabledAt != nil {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid or expired token")
+			return
+		}
 		ctx := context.WithValue(r.Context(), userContextKey, &user)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})

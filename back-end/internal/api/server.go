@@ -100,6 +100,7 @@ func (s *Server) routes() {
 
 	mux.Handle("GET /admin/users", s.requireAdmin(http.HandlerFunc(s.handleAdminListUsers)))
 	mux.Handle("POST /admin/users", s.requireAdmin(http.HandlerFunc(s.handleAdminCreateUser)))
+	mux.Handle("PATCH /admin/users/{id}", s.requireAdmin(http.HandlerFunc(s.handleAdminUpdateUser)))
 	mux.Handle("DELETE /admin/users/{id}", s.requireAdmin(http.HandlerFunc(s.handleAdminDeleteUser)))
 
 	mux.Handle("GET /projects", s.requireAuth(http.HandlerFunc(s.handleListProjects)))

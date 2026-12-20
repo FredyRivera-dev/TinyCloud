@@ -19,6 +19,8 @@ export type User = {
   display_name: string;
   role: GlobalRole;
   created_at?: string;
+  /** Present when an admin suspended the account. */
+  disabled_at?: string;
 };
 
 export type Project = {
@@ -316,6 +318,8 @@ export async function getMe(): Promise<User> {
 export async function updateMe(params: {
   username?: string;
   display_name?: string;
+  /** Admins only. */
+  email?: string;
 }): Promise<User> {
   return apiFetch<User>(
     "/auth/me",
@@ -381,6 +385,18 @@ export async function createUser(params: CreateUserPayload): Promise<User> {
       body: JSON.stringify(params),
     },
     "Failed to create user",
+  );
+}
+
+/** Admin only: edits the email or the enabled state of an account. */
+export async function updateUser(
+  id: string,
+  params: { email?: string; disabled?: boolean },
+): Promise<User> {
+  return apiFetch<User>(
+    `/admin/users/${id}`,
+    { method: "PATCH", headers: authHeaders(true), body: JSON.stringify(params) },
+    "Failed to update user",
   );
 }
 
