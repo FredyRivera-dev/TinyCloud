@@ -43,7 +43,8 @@ type Config struct {
 	InstallerURL string
 
 	// Email notifications. PublicURL is the browser URL of this instance, used
-	// in notification links. ResendAPIBaseURL is overridable for tests.
+	// in notification links; when empty the main domain linked in Domains is
+	// used. ResendAPIBaseURL is overridable for tests.
 	PublicURL        string
 	ResendAPIBaseURL string
 

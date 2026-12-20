@@ -133,6 +133,12 @@ func NewService(
 	}
 }
 
+// MainHostname returns the public hostname of the main app route, or an empty
+// string when no domain is linked yet.
+func (s *Service) MainHostname(ctx context.Context) (string, error) {
+	return s.store.MainHostname(ctx)
+}
+
 func (s *Service) List(ctx context.Context) ([]Account, error) {
 	accounts, err := s.store.List(ctx)
 	if err != nil {

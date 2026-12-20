@@ -68,7 +68,7 @@ func newFlow(t *testing.T) *flow {
 	store := deployments.NewStore(pool)
 	domainService := domains.NewService(domains.NewStore(pool), cloudflare.NewWithBaseURL("http://127.0.0.1:1", nil),
 		cipher, "", "tunnel", "ingress", "platform", logger)
-	emailService := email.NewService(email.NewStore(pool), cipher, domainService, "http://127.0.0.1:1", "", logger)
+	emailService := email.NewService(email.NewStore(pool), cipher, domainService, "http://127.0.0.1:1", "", "", logger)
 	srv := New(config.Config{DeployerToken: "deployer-token"}, pool, users.NewStore(pool), projects.NewStore(pool),
 		hoststats.NewStore(pool), domainService, github.NewService(github.NewStore(pool), cipher, "", "", logger),
 		store, dbstudio.NewStore(pool), cipher, authManager, emailService, logger)

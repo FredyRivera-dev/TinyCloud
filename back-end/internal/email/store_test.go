@@ -131,7 +131,7 @@ func TestNotificationPipeline(t *testing.T) {
 	}))
 	defer server.Close()
 
-	service := NewService(f.store, cipher, nil, server.URL, "https://tinycloud.example.com", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	service := NewService(f.store, cipher, nil, server.URL, "https://tinycloud.example.com", "", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	service.owner = "test-owner"
 
 	if err := f.store.SaveSettings(f.ctx, SettingsUpdate{
@@ -207,7 +207,7 @@ func TestConfigureKeepsStoredKeyAndSender(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cipher: %v", err)
 	}
-	service := NewService(f.store, cipher, nil, "http://127.0.0.1:1", "", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	service := NewService(f.store, cipher, nil, "http://127.0.0.1:1", "", "", slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	view, err := service.Configure(f.ctx, f.owner, ConfigureParams{
 		Enabled: true, APIKey: "re_first", FromAddress: "alerts@example.com", FromName: "TinyCloud",

@@ -303,6 +303,21 @@ func (s *Store) HostnameExists(ctx context.Context, hostname string) (bool, erro
 	return exists, err
 }
 
+// MainHostname returns the oldest active hostname of the main app route. It is
+// the public address of this instance once an administrator links a domain.
+func (s *Store) MainHostname(ctx context.Context) (string, error) {
+	var hostname string
+	err := s.db.QueryRow(ctx, `
+		SELECT hostname FROM domain_routes
+		WHERE kind = 'main' AND state = 'active'
+		ORDER BY created_at ASC, hostname ASC
+		LIMIT 1`).Scan(&hostname)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return hostname, err
+}
+
 func (s *Store) CreateAccount(ctx context.Context, cfAccountID, name string, tokenEnc []byte, tunnelID, tunnelName string) (Account, error) {
 	account := Account{
 		ID:          uuid.NewString(),

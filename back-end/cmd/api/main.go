@@ -132,8 +132,9 @@ func main() {
 	go domainService.ReconcileLoop(ctx, 5*time.Minute)
 
 	publicURL := cfg.PublicURL
-	if publicURL == "" && len(cfg.CORSOrigins) > 0 {
-		publicURL = cfg.CORSOrigins[0]
+	fallbackURL := ""
+	if len(cfg.CORSOrigins) > 0 {
+		fallbackURL = cfg.CORSOrigins[0]
 	}
 	emailService := email.NewService(
 		email.NewStore(pool),
@@ -141,6 +142,7 @@ func main() {
 		domainService,
 		cfg.ResendAPIBaseURL,
 		publicURL,
+		fallbackURL,
 		logger,
 	)
 	go emailService.Run(ctx)

@@ -35,23 +35,30 @@ type Service struct {
 	domains       *domains.Service
 	resendBaseURL string
 	publicURL     string
+	fallbackURL   string
+	mainHostname  func(context.Context) (string, error)
 	owner         string
 	logger        *slog.Logger
 	now           func() time.Time
 }
 
-func NewService(store *Store, cipher *secrets.Cipher, domainService *domains.Service, resendBaseURL, publicURL string, logger *slog.Logger) *Service {
+func NewService(store *Store, cipher *secrets.Cipher, domainService *domains.Service, resendBaseURL, publicURL, fallbackURL string, logger *slog.Logger) *Service {
 	hostname, _ := os.Hostname()
-	return &Service{
+	service := &Service{
 		store:         store,
 		cipher:        cipher,
 		domains:       domainService,
 		resendBaseURL: resendBaseURL,
 		publicURL:     strings.TrimRight(strings.TrimSpace(publicURL), "/"),
+		fallbackURL:   strings.TrimRight(strings.TrimSpace(fallbackURL), "/"),
 		owner:         fmt.Sprintf("api-%s-%d", hostname, os.Getpid()),
 		logger:        logger,
 		now:           time.Now,
 	}
+	if domainService != nil {
+		service.mainHostname = domainService.MainHostname
+	}
+	return service
 }
 
 // Run starts the notification producer and the outbox sender. The sender loop
@@ -255,7 +262,7 @@ func (s *Service) SendTest(ctx context.Context, to string) error {
 		To:          []string{to},
 		Subject:     "TinyCloud test email",
 		Text:        "This is a test email from your TinyCloud instance. Email notifications are configured correctly.\n",
-		HTML:        testEmail(s.publicURL, sender(settings)),
+		HTML:        testEmail(s.baseURL(ctx), sender(settings)),
 		Attachments: []Attachment{logoAttachment()},
 	})
 	return err
@@ -318,7 +325,7 @@ func (s *Service) notifyOnce(ctx context.Context) {
 		}
 		items := make([]OutboxItem, 0, len(recipients))
 		for _, recipient := range recipients {
-			items = append(items, s.notification(failure, recipient))
+			items = append(items, s.notification(ctx, failure, recipient))
 		}
 		if err := s.store.EnqueueEmails(ctx, items); err != nil {
 			s.logger.Warn("email notifier could not enqueue", "error", err, "deployment_id", failure.ID)
@@ -331,8 +338,8 @@ func (s *Service) notifyOnce(ctx context.Context) {
 	}
 }
 
-func (s *Service) notification(failure FailedDeployment, recipient string) OutboxItem {
-	htmlBody, text := deploymentFailureEmail(failure, s.deploymentURL(failure))
+func (s *Service) notification(ctx context.Context, failure FailedDeployment, recipient string) OutboxItem {
+	htmlBody, text := deploymentFailureEmail(failure, s.deploymentURL(ctx, failure))
 	deploymentID := failure.ID
 	return OutboxItem{
 		Kind:           "deployment_failed",
@@ -345,11 +352,30 @@ func (s *Service) notification(failure FailedDeployment, recipient string) Outbo
 	}
 }
 
-func (s *Service) deploymentURL(failure FailedDeployment) string {
-	if s.publicURL == "" {
+// baseURL is the browser address used in email links. An explicit
+// TINYCLOUD_PUBLIC_URL wins; otherwise the main domain linked in Domains; the
+// CORS origin is only a development fallback.
+func (s *Service) baseURL(ctx context.Context) string {
+	if s.publicURL != "" {
+		return s.publicURL
+	}
+	if s.mainHostname != nil {
+		hostname, err := s.mainHostname(ctx)
+		if err != nil {
+			s.logger.Warn("email link could not resolve the instance hostname", "error", err)
+		} else if hostname != "" {
+			return "https://" + hostname
+		}
+	}
+	return s.fallbackURL
+}
+
+func (s *Service) deploymentURL(ctx context.Context, failure FailedDeployment) string {
+	base := s.baseURL(ctx)
+	if base == "" {
 		return ""
 	}
-	return s.publicURL + "/projects/" + failure.ProjectID + "/deployments"
+	return base + "/projects/" + failure.ProjectID + "/deployments"
 }
 
 func (s *Service) senderLoop(ctx context.Context) {

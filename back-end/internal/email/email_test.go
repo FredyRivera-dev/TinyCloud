@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -209,6 +211,31 @@ func TestDeploymentFailureEmailOmitsCTAWithoutPublicURL(t *testing.T) {
 	}, "")
 	if strings.Contains(htmlBody, "View deployment") {
 		t.Fatal("the CTA must not render without a public URL")
+	}
+}
+
+func TestBaseURLPrefersInstanceDomain(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	service := &Service{
+		fallbackURL: "http://localhost:3000",
+		logger:      logger,
+		mainHostname: func(context.Context) (string, error) {
+			return "cloud.example.com", nil
+		},
+	}
+	if got := service.baseURL(context.Background()); got != "https://cloud.example.com" {
+		t.Fatalf("base URL = %q", got)
+	}
+
+	service.publicURL = "https://override.example.com"
+	if got := service.baseURL(context.Background()); got != "https://override.example.com" {
+		t.Fatalf("explicit base URL = %q", got)
+	}
+
+	service.publicURL = ""
+	service.mainHostname = func(context.Context) (string, error) { return "", nil }
+	if got := service.baseURL(context.Background()); got != "http://localhost:3000" {
+		t.Fatalf("fallback base URL = %q", got)
 	}
 }
 
