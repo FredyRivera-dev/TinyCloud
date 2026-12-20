@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	successTTL      = time.Hour
-	failureTTL      = 5 * time.Minute
+	successTTL      = 5 * time.Minute
+	failureTTL      = time.Minute
 	requestTimeout  = 5 * time.Second
 	maxResponseSize = 1 << 20
 )

@@ -235,7 +235,7 @@ export default {
         });
       }
       return jsonResponse(releaseInfo(url.origin, repo, version), 200, {
-        "Cache-Control": "public, max-age=300",
+        "Cache-Control": "public, max-age=60",
       });
     }
 

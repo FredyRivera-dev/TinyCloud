@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { getVersionInfo, type VersionInfo } from "@/lib/api";
+import { usePolling } from "@/hooks/usePolling";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -52,23 +53,29 @@ function CopyRow({ label, value }: { label: string; value: string }) {
  */
 export function UpdateNotice() {
   const [info, setInfo] = useState<VersionInfo | null>(null);
-  const [dismissed, setDismissed] = useState<string | null>(null);
+  const [dismissed, setDismissed] = useState<string | null>(() =>
+    typeof window === "undefined" ? null : window.localStorage.getItem(DISMISSED_KEY),
+  );
   const [open, setOpen] = useState(false);
 
-  useEffect(() => {
-    setDismissed(window.localStorage.getItem(DISMISSED_KEY));
-    let active = true;
-    getVersionInfo()
-      .then((value) => {
-        if (active) setInfo(value);
-      })
-      .catch(() => {
-        // Offline servers and unreachable installers simply show nothing.
-      });
-    return () => {
-      active = false;
-    };
+  const check = useCallback(async () => {
+    try {
+      setInfo(await getVersionInfo());
+    } catch {
+      // Offline servers and unreachable installers simply show nothing.
+    }
   }, []);
+
+  useEffect(() => {
+    // Defer the first check so the effect only schedules work instead of
+    // setting state synchronously during the render commit.
+    const timer = window.setTimeout(() => void check(), 0);
+    return () => window.clearTimeout(timer);
+  }, [check]);
+
+  // Keep checking while the app stays open, so a new release shows up
+  // without a reload. The API caches the upstream lookup for a few minutes.
+  usePolling(check, 5 * 60 * 1000);
 
   if (!info?.update_available || !info.latest || dismissed === info.latest) {
     return null;
@@ -86,10 +93,16 @@ export function UpdateNotice() {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="flex h-8 items-center gap-1.5 rounded-md border border-border px-2 text-xs font-medium text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        aria-label={`Update available: version ${info.latest}`}
+        className="flex h-8 items-center gap-1.5 rounded-md border border-violet-500/40 bg-violet-500/15 px-2.5 text-xs font-semibold text-violet-200 outline-none transition-colors hover:bg-violet-500/25 hover:text-violet-100 focus-visible:ring-2 focus-visible:ring-ring"
       >
+        <span className="relative flex h-2 w-2 shrink-0">
+          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-violet-400 opacity-60" />
+          <span className="relative inline-flex h-2 w-2 rounded-full bg-violet-400" />
+        </span>
         <Download className="h-4 w-4" />
-        <span className="hidden sm:inline">Update</span>
+        <span>Update</span>
+        <span className="hidden text-violet-300/80 sm:inline">v{info.latest}</span>
       </button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-md">

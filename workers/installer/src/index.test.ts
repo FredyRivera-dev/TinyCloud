@@ -183,6 +183,7 @@ test("release endpoint returns the latest version and update commands", async ()
     );
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("Access-Control-Allow-Origin"), "*");
+    assert.equal(response.headers.get("Cache-Control"), "public, max-age=60");
     const body = (await response.json()) as {
       version: string;
       tag: string;
