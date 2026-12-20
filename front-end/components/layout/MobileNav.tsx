@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation";
 import { useAuthStore } from "@/lib/auth-store";
 import { useOptionalProject } from "@/components/projects/ProjectProvider";
 import { cn } from "@/lib/utils";
-import { GraphUp, Cloud, Globe, Group, ArrowLeft, ViewGrid, User, Cube, Lock, Settings, Terminal, Network, Code, Table } from "iconoir-react";
+import { GraphUp, Cloud, Globe, Group, Mail, ArrowLeft, ViewGrid, User, Cube, Lock, Settings, Terminal, Network, Code, Table } from "iconoir-react";
 import { IoLogoGithub } from "react-icons/io";
 
 function linkClass(active: boolean) {
@@ -126,6 +126,12 @@ export function MobileNav({ open, onNavigate }: { open: boolean; onNavigate: () 
                 <Link href="/users" className={linkClass(pathname === "/users")}>
                   <Group className="h-4 w-4" />
                   Users
+                </Link>
+              )}
+              {isAdmin && (
+                <Link href="/admin/email" className={linkClass(pathname === "/admin/email")}>
+                  <Mail className="h-4 w-4" />
+                  Email
                 </Link>
               )}
               {isAdmin && (

@@ -42,6 +42,11 @@ type Config struct {
 	Version      string
 	InstallerURL string
 
+	// Email notifications. PublicURL is the browser URL of this instance, used
+	// in notification links. ResendAPIBaseURL is overridable for tests.
+	PublicURL        string
+	ResendAPIBaseURL string
+
 	// Cloudflare domain linking. EncryptionKey is optional: when empty the API
 	// derives a key from JWT_SECRET and logs a warning.
 	EncryptionKey            string
@@ -83,6 +88,8 @@ func Load() (Config, error) {
 		HostRoot:           env("HOST_ROOT", "/"),
 		Version:            strings.TrimSpace(env("TINYCLOUD_VERSION", "dev")),
 		InstallerURL:       strings.TrimSpace(env("TINYCLOUD_INSTALLER_URL", "https://installer.tinycloudapp.online")),
+		PublicURL:          strings.TrimSpace(os.Getenv("TINYCLOUD_PUBLIC_URL")),
+		ResendAPIBaseURL:   env("RESEND_API_BASE_URL", "https://api.resend.com"),
 
 		EncryptionKey:            strings.TrimSpace(os.Getenv("ENCRYPTION_KEY")),
 		DomainMainTarget:         env("DOMAIN_MAIN_TARGET", "http://web:3000"),
@@ -138,6 +145,13 @@ func Load() (Config, error) {
 	if cfg.InstallerURL != "" &&
 		!strings.HasPrefix(cfg.InstallerURL, "http://") && !strings.HasPrefix(cfg.InstallerURL, "https://") {
 		return Config{}, fmt.Errorf("TINYCLOUD_INSTALLER_URL must start with http:// or https://")
+	}
+	if cfg.PublicURL != "" &&
+		!strings.HasPrefix(cfg.PublicURL, "http://") && !strings.HasPrefix(cfg.PublicURL, "https://") {
+		return Config{}, fmt.Errorf("TINYCLOUD_PUBLIC_URL must start with http:// or https://")
+	}
+	if !strings.HasPrefix(cfg.ResendAPIBaseURL, "http://") && !strings.HasPrefix(cfg.ResendAPIBaseURL, "https://") {
+		return Config{}, fmt.Errorf("RESEND_API_BASE_URL must start with http:// or https://")
 	}
 	if cfg.DeployerToken != "" && len(cfg.DeployerToken) < 24 {
 		return Config{}, fmt.Errorf("DEPLOYER_TOKEN must be at least 24 characters")

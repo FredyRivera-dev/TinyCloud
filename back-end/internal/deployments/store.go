@@ -430,24 +430,15 @@ func (s *Store) LeaseNext(ctx context.Context, opts LeaseOptions) (Deployment, e
 	if opts.TTL <= 0 {
 		opts.TTL = 2 * time.Minute
 	}
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		return Deployment{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 
-	// The advisory lock is the same one taken by LeaseCommand and by the
-	// enqueue/delete project transactions. A try-lock keeps this query from
-	// waiting while it holds a row lock (which would risk a deadlock with
-	// Enqueue), and the cross-queue EXISTS checks keep a deployment from
-	// starting while a runtime command runs (or the other way around).
-	var id string
-	err = tx.QueryRow(ctx, `
-		SELECT d.id
+	// Pick a candidate without locking anything. This is only a hint: the
+	// project lock and the conditional update below re-check everything.
+	var id, projectID string
+	err := s.db.QueryRow(ctx, `
+		SELECT d.id, d.project_id
 		FROM deployments d
 		WHERE d.status = 'queued'
 		  AND d.cancel_requested = false
-		  AND pg_try_advisory_xact_lock(hashtext(d.project_id::text))
 		  AND NOT EXISTS (
 		    SELECT 1 FROM deployments r
 		    WHERE r.project_id = d.project_id AND r.status = 'running'
@@ -462,31 +453,62 @@ func (s *Store) LeaseNext(ctx context.Context, opts LeaseOptions) (Deployment, e
 		      AND (pr.runtime_state = 'paused' OR pr.deleted_at IS NOT NULL)
 		  )
 		ORDER BY d.created_at ASC
-		FOR UPDATE SKIP LOCKED
-		LIMIT 1`).Scan(&id)
+		LIMIT 1`).Scan(&id, &projectID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		if err := tx.Commit(ctx); err != nil {
-			return Deployment{}, err
-		}
 		return Deployment{}, ErrNotFound
 	}
 	if err != nil {
 		return Deployment{}, err
 	}
 
-	if _, err := tx.Exec(ctx, `
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return Deployment{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Take the same project advisory lock used by LeaseCommand and by the
+	// enqueue/delete transactions before locking any row. Waiting here cannot
+	// deadlock because this transaction holds no row lock yet.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, projectID); err != nil {
+		return Deployment{}, err
+	}
+
+	// This statement runs after the lock was acquired, so its snapshot sees
+	// the previous lease's committed state. The EXISTS checks keep a
+	// deployment from starting while a runtime command runs.
+	tag, err := tx.Exec(ctx, `
 		UPDATE deployments SET
 			status = 'running',
 			phase = 'fetch',
 			lease_owner = $2,
-			lease_expires_at = now() + make_interval(secs => $3),
+			lease_expires_at = now() + make_interval(secs => $4),
 			heartbeat_at = now(),
 			started_at = COALESCE(started_at, now()),
 			error = ''
-		WHERE id = $1`,
-		id, opts.Owner, int(opts.TTL.Seconds()),
-	); err != nil {
+		WHERE id = $1
+		  AND status = 'queued'
+		  AND cancel_requested = false
+		  AND NOT EXISTS (
+		    SELECT 1 FROM deployments r
+		    WHERE r.project_id = $3 AND r.status = 'running' AND r.id <> $1
+		  )
+		  AND NOT EXISTS (
+		    SELECT 1 FROM project_commands c
+		    WHERE c.project_id = $3 AND c.status = 'running'
+		  )
+		  AND NOT EXISTS (
+		    SELECT 1 FROM projects pr
+		    WHERE pr.id = $3
+		      AND (pr.runtime_state = 'paused' OR pr.deleted_at IS NOT NULL)
+		  )`,
+		id, opts.Owner, projectID, int(opts.TTL.Seconds()),
+	)
+	if err != nil {
 		return Deployment{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		return Deployment{}, ErrNotFound
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO deployment_events (deployment_id, level, phase, message)

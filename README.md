@@ -64,6 +64,7 @@ It is intentionally not:
 - **Environment variables**: Encrypted at rest, imported from `.env`, and snapshotted for every deployment.
 - **Domains & HTTPS**: Link Cloudflare zones; TinyCloud manages the tunnel, DNS and ingress. Request, bandwidth and visit analytics are included.
 - **GitHub App**: One App per instance, account linking and commit statuses, with no personal access tokens.
+- **Email notifications**: Optional Resend integration that emails project owners and the deploy requester when a deployment fails. The sending domain's MX, SPF and DKIM records are published in your linked Cloudflare zone from **Admin → Email**.
 - **Projects & teams**: Admin-managed users, project owners and members, with emails visible only to their owner and admins.
 - **First-run setup**: Create the first administrator from the web UI; registration stays closed after that.
 - **Host & container stats**: CPU, memory, disk and uptime for the host, plus container history per project.
@@ -171,6 +172,8 @@ A deployment needs a GitHub repository with a Compose file and a valid `tinyclou
 6. Alternatively, from your repository root run `tinycloud init .` and answer the prompts. Commit the generated `tinycloud.json` next to your Compose file and push it, then link the repository in TinyCloud. The CLI remains useful for local workflows, scripts and CI.
 7. Run `tinycloud env .` in your repository to see which environment variables are required, then add their values in **Environment variables**.
 8. Push to the linked branch, or start a deployment from the project page.
+
+Optionally, configure **Admin → Email** with a Resend API key, sender and a sending domain to receive a notice when a deployment fails. The notice goes to project owners and to the user who requested the deployment, and TinyCloud never updates itself.
 
 Each deployment moves through `fetch → validate → plan → build → apply → verify → routes → finalize`. Live events are streamed to the UI.
 
@@ -283,7 +286,7 @@ docker/     Development and production Compose files
 ```
 
 - **web** calls same-origin `/api/*`. Next.js proxies those requests to the API, so the browser never talks to it directly.
-- **api** owns auth, users, projects, domains, GitHub, environment variables, the deployment queue and stats. It never touches Docker.
+- **api** owns auth, users, projects, domains, GitHub, email notifications, environment variables, the deployment queue and stats. It never touches Docker.
 - **deployer** polls the queue, checks out the repository, validates the plan, builds and applies Compose, verifies the result, publishes routes and runs `cloudflared` connectors. It is the only component with Docker access.
 - **Postgres** stores users, projects, deployment history and encrypted secrets.
 

@@ -636,6 +636,80 @@ export async function syncDomain(id: string): Promise<LinkDomainResult> {
   );
 }
 
+export type EmailDomainRecord = {
+  record: string;
+  name: string;
+  type: string;
+  value: string;
+  ttl: string;
+  status: string;
+  priority?: number;
+};
+
+export type EmailSettings = {
+  enabled: boolean;
+  api_key_set: boolean;
+  from_address: string;
+  from_name: string;
+  domain_id?: string;
+  domain_name: string;
+  domain_status: string;
+  records: EmailDomainRecord[];
+  last_error: string;
+  last_checked_at?: string;
+  updated_at: string;
+};
+
+export type EmailDomainSetupResult = {
+  settings: EmailSettings;
+  dns: { name: string; type: string; action: string; record_id: string }[];
+};
+
+export async function getEmailSettings(): Promise<EmailSettings> {
+  return apiFetch<EmailSettings>(
+    "/admin/email",
+    { headers: authHeaders(), cache: "no-store" },
+    "Failed to load email settings",
+  );
+}
+
+export async function saveEmailSettings(params: {
+  enabled: boolean;
+  api_key?: string;
+  from_address: string;
+  from_name: string;
+}): Promise<EmailSettings> {
+  return apiFetch<EmailSettings>(
+    "/admin/email",
+    { method: "PUT", headers: authHeaders(true), body: JSON.stringify(params) },
+    "Failed to save email settings",
+  );
+}
+
+export async function setupEmailDomain(domain: string): Promise<EmailDomainSetupResult> {
+  return apiFetch<EmailDomainSetupResult>(
+    "/admin/email/domain",
+    { method: "POST", headers: authHeaders(true), body: JSON.stringify({ domain }) },
+    "Failed to set up the sending domain",
+  );
+}
+
+export async function verifyEmailDomain(): Promise<EmailSettings> {
+  return apiFetch<EmailSettings>(
+    "/admin/email/domain/verify",
+    { method: "POST", headers: authHeaders() },
+    "Failed to verify the sending domain",
+  );
+}
+
+export async function sendTestEmail(to?: string): Promise<void> {
+  return apiFetch<void>(
+    "/admin/email/test",
+    { method: "POST", headers: authHeaders(true), body: JSON.stringify({ to: to ?? "" }) },
+    "Failed to send the test email",
+  );
+}
+
 export async function unlinkDomain(id: string): Promise<void> {
   return apiFetch<void>(
     `/admin/domains/${id}`,

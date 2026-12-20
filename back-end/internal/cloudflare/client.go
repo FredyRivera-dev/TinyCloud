@@ -377,12 +377,70 @@ func (c *Client) PutIngress(ctx context.Context, token, accountID, tunnelID stri
 }
 
 type DNSRecord struct {
-	ID      string `json:"id"`
-	Type    string `json:"type"`
-	Name    string `json:"name"`
-	Content string `json:"content"`
-	Proxied bool   `json:"proxied"`
-	TTL     int    `json:"ttl"`
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Name     string `json:"name"`
+	Content  string `json:"content"`
+	Proxied  bool   `json:"proxied"`
+	TTL      int    `json:"ttl"`
+	Priority int    `json:"priority,omitempty"`
+}
+
+// DNSRecordInput is a record to create or update. Priority is only sent for
+// MX records, where Cloudflare requires it.
+type DNSRecordInput struct {
+	Type     string `json:"type"`
+	Name     string `json:"name"`
+	Content  string `json:"content"`
+	TTL      int    `json:"ttl"`
+	Proxied  bool   `json:"proxied"`
+	Priority *int   `json:"priority,omitempty"`
+}
+
+// ListDNSRecords returns the records at an exact name, optionally filtered by
+// type. MX and TXT records often share a name, so callers that manage both
+// must filter.
+func (c *Client) ListDNSRecords(ctx context.Context, token, zoneID, name, recordType string) ([]DNSRecord, error) {
+	query := url.Values{}
+	query.Set("name", name)
+	query.Set("per_page", "100")
+	if recordType != "" {
+		query.Set("type", recordType)
+	}
+	var records []DNSRecord
+	path := fmt.Sprintf("/zones/%s/dns_records?%s", url.PathEscape(zoneID), query.Encode())
+	if err := c.do(ctx, token, http.MethodGet, path, nil, &records); err != nil {
+		return nil, err
+	}
+	out := make([]DNSRecord, 0, len(records))
+	for _, record := range records {
+		if !strings.EqualFold(record.Name, name) {
+			continue
+		}
+		if recordType != "" && !strings.EqualFold(record.Type, recordType) {
+			continue
+		}
+		out = append(out, record)
+	}
+	return out, nil
+}
+
+func (c *Client) CreateDNSRecord(ctx context.Context, token, zoneID string, input DNSRecordInput) (DNSRecord, error) {
+	var record DNSRecord
+	path := fmt.Sprintf("/zones/%s/dns_records", url.PathEscape(zoneID))
+	if err := c.do(ctx, token, http.MethodPost, path, input, &record); err != nil {
+		return DNSRecord{}, err
+	}
+	return record, nil
+}
+
+func (c *Client) UpdateDNSRecord(ctx context.Context, token, zoneID, recordID string, input DNSRecordInput) (DNSRecord, error) {
+	var record DNSRecord
+	path := fmt.Sprintf("/zones/%s/dns_records/%s", url.PathEscape(zoneID), url.PathEscape(recordID))
+	if err := c.do(ctx, token, http.MethodPatch, path, input, &record); err != nil {
+		return DNSRecord{}, err
+	}
+	return record, nil
 }
 
 func (c *Client) FindDNSRecord(ctx context.Context, token, zoneID, hostname string) (*DNSRecord, error) {
