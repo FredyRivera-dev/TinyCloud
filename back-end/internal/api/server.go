@@ -11,6 +11,7 @@ import (
 	"tinycloud/backend/internal/dbstudio"
 	"tinycloud/backend/internal/deployments"
 	"tinycloud/backend/internal/domains"
+	"tinycloud/backend/internal/email"
 	"tinycloud/backend/internal/github"
 	"tinycloud/backend/internal/hoststats"
 	"tinycloud/backend/internal/projects"
@@ -27,6 +28,7 @@ type Server struct {
 	stats       *hoststats.Store
 	domains     *domains.Service
 	github      *github.Service
+	email       *email.Service
 	deployments *deployments.Store
 	dbJobs      *dbstudio.Store
 	cipher      *secrets.Cipher
@@ -50,6 +52,7 @@ func New(
 	dbJobStore *dbstudio.Store,
 	cipher *secrets.Cipher,
 	authManager *auth.Manager,
+	emailService *email.Service,
 	logger *slog.Logger,
 ) *Server {
 	s := &Server{
@@ -60,6 +63,7 @@ func New(
 		stats:       statsStore,
 		domains:     domainService,
 		github:      githubService,
+		email:       emailService,
 		deployments: deploymentStore,
 		dbJobs:      dbJobStore,
 		cipher:      cipher,
@@ -87,6 +91,12 @@ func (s *Server) routes() {
 
 	mux.Handle("GET /users", s.requireAuth(http.HandlerFunc(s.handleSearchUsers)))
 	mux.Handle("GET /users/{username}", s.requireAuth(http.HandlerFunc(s.handleGetUser)))
+
+	mux.Handle("GET /admin/email", s.requireAdmin(http.HandlerFunc(s.handleGetEmailSettings)))
+	mux.Handle("PUT /admin/email", s.requireAdmin(http.HandlerFunc(s.handleSaveEmailSettings)))
+	mux.Handle("POST /admin/email/domain", s.requireAdmin(http.HandlerFunc(s.handleSetupEmailDomain)))
+	mux.Handle("POST /admin/email/domain/verify", s.requireAdmin(http.HandlerFunc(s.handleVerifyEmailDomain)))
+	mux.Handle("POST /admin/email/test", s.requireAdmin(http.HandlerFunc(s.handleSendTestEmail)))
 
 	mux.Handle("GET /admin/users", s.requireAdmin(http.HandlerFunc(s.handleAdminListUsers)))
 	mux.Handle("POST /admin/users", s.requireAdmin(http.HandlerFunc(s.handleAdminCreateUser)))

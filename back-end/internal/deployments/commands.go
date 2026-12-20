@@ -283,6 +283,23 @@ func (s *Store) LatestCommand(ctx context.Context, projectID string) (Command, e
 	return command, err
 }
 
+// reclaimExpiredCommands returns commands whose deployer stopped heartbeating
+// to the queue. It runs in its own transaction so it never holds row locks
+// while another transaction waits for a project lock.
+func (s *Store) reclaimExpiredCommands(ctx context.Context) error {
+	// Commands are idempotent, so an expired one goes back to the queue until
+	// it runs out of attempts.
+	_, err := s.db.Exec(ctx, `
+		UPDATE project_commands SET
+			status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
+			error = 'deployer lease expired',
+			finished_at = CASE WHEN attempts >= max_attempts THEN now() ELSE NULL END,
+			lease_owner = '',
+			lease_expires_at = NULL
+		WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at < now()`)
+	return err
+}
+
 // LeaseCommand claims the next runnable command. Commands of a project are
 // held back while one of its deployments is running, and teardown goes first.
 func (s *Store) LeaseCommand(ctx context.Context, opts LeaseOptions) (Command, error) {
@@ -292,38 +309,18 @@ func (s *Store) LeaseCommand(ctx context.Context, opts LeaseOptions) (Command, e
 	if opts.TTL <= 0 {
 		opts.TTL = 2 * time.Minute
 	}
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		return Command{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	// A deployer that died mid-command leaves it running with an expired
-	// lease. Commands are idempotent, so they go back to the queue until they
-	// run out of attempts.
-	if _, err := tx.Exec(ctx, `
-		UPDATE project_commands SET
-			status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
-			error = 'deployer lease expired',
-			finished_at = CASE WHEN attempts >= max_attempts THEN now() ELSE NULL END,
-			lease_owner = '',
-			lease_expires_at = NULL
-		WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at < now()`,
-	); err != nil {
+	if err := s.reclaimExpiredCommands(ctx); err != nil {
 		return Command{}, err
 	}
 
-	// The try-lock is the same project advisory lock used by LeaseNext and by
-	// the enqueue/delete transactions. It never waits while a row lock is
-	// held, so deployment and command leases cannot interleave, and it cannot
-	// deadlock with EnqueueCommand.
-	var id string
-	err = tx.QueryRow(ctx, `
-		SELECT c.id
+	// Candidate without locks; everything is re-checked under the project
+	// lock below.
+	var id, projectID string
+	err := s.db.QueryRow(ctx, `
+		SELECT c.id, c.project_id
 		FROM project_commands c
 		WHERE c.status = 'queued'
 		  AND c.run_after <= now()
-		  AND pg_try_advisory_xact_lock(hashtext(c.project_id::text))
 		  AND NOT EXISTS (
 		    SELECT 1 FROM project_commands r
 		    WHERE r.project_id = c.project_id AND r.status = 'running'
@@ -333,30 +330,53 @@ func (s *Store) LeaseCommand(ctx context.Context, opts LeaseOptions) (Command, e
 		    WHERE d.project_id = c.project_id AND d.status = 'running'
 		  )
 		ORDER BY (c.action = 'teardown') DESC, c.created_at ASC
-		FOR UPDATE OF c SKIP LOCKED
-		LIMIT 1`).Scan(&id)
+		LIMIT 1`).Scan(&id, &projectID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		if err := tx.Commit(ctx); err != nil {
-			return Command{}, err
-		}
 		return Command{}, ErrNotFound
 	}
 	if err != nil {
 		return Command{}, err
 	}
 
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return Command{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Same project advisory lock as LeaseNext and the enqueue/delete
+	// transactions, taken before any row lock so it cannot deadlock.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, projectID); err != nil {
+		return Command{}, err
+	}
+
+	// Fresh statement snapshot after the lock: the previous lease's running
+	// row is visible here.
 	command, err := scanCommand(tx.QueryRow(ctx, `
 		UPDATE project_commands SET
 			status = 'running',
 			attempts = attempts + 1,
 			lease_owner = $2,
-			lease_expires_at = now() + make_interval(secs => $3),
+			lease_expires_at = now() + make_interval(secs => $4),
 			started_at = COALESCE(started_at, now()),
 			error = ''
 		WHERE id = $1
+		  AND status = 'queued'
+		  AND run_after <= now()
+		  AND NOT EXISTS (
+		    SELECT 1 FROM project_commands r
+		    WHERE r.project_id = $3 AND r.status = 'running' AND r.id <> $1
+		  )
+		  AND NOT EXISTS (
+		    SELECT 1 FROM deployments d
+		    WHERE d.project_id = $3 AND d.status = 'running'
+		  )
 		RETURNING`+commandColumns,
-		id, opts.Owner, int(opts.TTL.Seconds()),
+		id, opts.Owner, projectID, int(opts.TTL.Seconds()),
 	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Command{}, ErrNotFound
+	}
 	if err != nil {
 		return Command{}, err
 	}

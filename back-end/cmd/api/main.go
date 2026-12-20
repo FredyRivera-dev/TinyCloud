@@ -20,6 +20,7 @@ import (
 	"tinycloud/backend/internal/dbstudio"
 	"tinycloud/backend/internal/deployments"
 	"tinycloud/backend/internal/domains"
+	"tinycloud/backend/internal/email"
 	"tinycloud/backend/internal/github"
 	"tinycloud/backend/internal/hoststats"
 	"tinycloud/backend/internal/projects"
@@ -130,10 +131,24 @@ func main() {
 	)
 	go domainService.ReconcileLoop(ctx, 5*time.Minute)
 
+	publicURL := cfg.PublicURL
+	if publicURL == "" && len(cfg.CORSOrigins) > 0 {
+		publicURL = cfg.CORSOrigins[0]
+	}
+	emailService := email.NewService(
+		email.NewStore(pool),
+		cipher,
+		domainService,
+		cfg.ResendAPIBaseURL,
+		publicURL,
+		logger,
+	)
+	go emailService.Run(ctx)
+
 	deploymentStore := deployments.NewStore(pool)
 	dbJobStore := dbstudio.NewStore(pool)
 	authManager := auth.NewManager(cfg.JWTSecret, cfg.JWTExpiry)
-	handler := api.New(cfg, pool, userStore, projectStore, statsStore, domainService, githubService, deploymentStore, dbJobStore, cipher, authManager, logger)
+	handler := api.New(cfg, pool, userStore, projectStore, statsStore, domainService, githubService, deploymentStore, dbJobStore, cipher, authManager, emailService, logger)
 
 	server := &http.Server{
 		Addr:              net.JoinHostPort(cfg.Host, cfg.Port),

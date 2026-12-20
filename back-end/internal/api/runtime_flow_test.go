@@ -23,6 +23,7 @@ import (
 	"tinycloud/backend/internal/dbstudio"
 	"tinycloud/backend/internal/deployments"
 	"tinycloud/backend/internal/domains"
+	"tinycloud/backend/internal/email"
 	"tinycloud/backend/internal/github"
 	"tinycloud/backend/internal/hoststats"
 	"tinycloud/backend/internal/projects"
@@ -67,9 +68,10 @@ func newFlow(t *testing.T) *flow {
 	store := deployments.NewStore(pool)
 	domainService := domains.NewService(domains.NewStore(pool), cloudflare.NewWithBaseURL("http://127.0.0.1:1", nil),
 		cipher, "", "tunnel", "ingress", "platform", logger)
+	emailService := email.NewService(email.NewStore(pool), cipher, domainService, "http://127.0.0.1:1", "", logger)
 	srv := New(config.Config{DeployerToken: "deployer-token"}, pool, users.NewStore(pool), projects.NewStore(pool),
 		hoststats.NewStore(pool), domainService, github.NewService(github.NewStore(pool), cipher, "", "", logger),
-		store, dbstudio.NewStore(pool), cipher, authManager, logger)
+		store, dbstudio.NewStore(pool), cipher, authManager, emailService, logger)
 
 	f := &flow{t: t, ctx: ctx, pool: pool, handler: srv.Handler(), store: store, userID: uuid.NewString()}
 	name := "f" + strings.ReplaceAll(f.userID, "-", "")[:12]
