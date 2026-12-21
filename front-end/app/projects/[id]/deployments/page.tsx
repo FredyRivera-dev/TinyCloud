@@ -8,6 +8,7 @@ import { ProjectNotices } from "@/components/projects/ProjectNotices";
 import { useLoadedProject } from "@/components/projects/ProjectProvider";
 import { DeploymentStatusLabel } from "@/components/status/status";
 import { DeploymentButtons, useDeploymentActions } from "@/components/deployments/DeploymentActions";
+import { ProductionBadge } from "@/components/deployments/ProductionBadge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { getProjectDeployments, type Deployment, type DeploymentStatus } from "@/lib/api";
@@ -21,14 +22,6 @@ const FILTERS: { value: string; label: string; match: (s: DeploymentStatus) => b
   { value: "failed", label: "Failed", match: (s) => s === "failed" },
   { value: "cancelled", label: "Cancelled", match: (s) => s === "cancelled" },
 ];
-
-function ProductionBadge() {
-  return (
-    <span className="inline-flex items-center rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground">
-      Production
-    </span>
-  );
-}
 
 function Row({ deployment, isCurrent }: { deployment: Deployment; isCurrent: boolean }) {
   const router = useRouter();
@@ -52,11 +45,6 @@ function Row({ deployment, isCurrent }: { deployment: Deployment; isCurrent: boo
           <p className="truncate text-sm font-medium">
             {deployment.commit_message || `Deployment ${shortSha(deployment.commit_sha)}`}
           </p>
-          {isCurrent && (
-            <span className="shrink-0 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-              Current
-            </span>
-          )}
           {deployment.trigger === "rollback" && (
             <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
               Rollback
@@ -77,8 +65,8 @@ function Row({ deployment, isCurrent }: { deployment: Deployment; isCurrent: boo
         </p>
       </div>
 
-      <div className="hidden md:block">
-        <ProductionBadge />
+      <div>
+        <ProductionBadge current={isCurrent} />
       </div>
 
       <p className="text-xs text-muted-foreground">{timeAgo(deployment.created_at)}</p>

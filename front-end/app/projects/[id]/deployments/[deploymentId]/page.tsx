@@ -7,6 +7,7 @@ import { ChangePlan } from "@/components/deployments/ChangePlan";
 import { BuildLogsPanel } from "@/components/deployments/BuildLogsPanel";
 import { DeploymentButtons, useDeploymentActions } from "@/components/deployments/DeploymentActions";
 import { LogsPanel } from "@/components/deployments/LogsPanel";
+import { ProductionBadge } from "@/components/deployments/ProductionBadge";
 import { InstancesTable } from "@/components/projects/InstancesTable";
 import { useLoadedProject } from "@/components/projects/ProjectProvider";
 import { DeploymentStatusLabel } from "@/components/status/status";
@@ -153,11 +154,7 @@ export default function DeploymentDetailPage() {
               <DeploymentStatusLabel status={deployment.status} />
               <span className="font-mono">{shortSha(deployment.commit_sha)}</span>
               <span>{deployment.branch}</span>
-              {isCurrent && (
-                <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-                  Current
-                </span>
-              )}
+              {isCurrent && <ProductionBadge current />}
             </div>
           </div>
           <DeploymentButtons available={available} open={open} />
