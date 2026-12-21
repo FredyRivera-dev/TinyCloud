@@ -184,7 +184,7 @@ function SchemaCanvasInner({ tables, relationships, dimmedIds, onOpenTable }: Pr
         maxZoom={1.8}
         nodesConnectable={false}
         elementsSelectable
-        proOptions={{ hideAttribution: false }}
+        proOptions={{ hideAttribution: true }}
       >
         <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="#383838" />
         <MiniMap
