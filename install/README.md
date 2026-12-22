@@ -5,11 +5,13 @@ different:
 
 | Installer | Audience | Runs on | Needs | Result |
 | --- | --- | --- | --- | --- |
-| `full.sh` | Server operators | The Linux server that will host TinyCloud | Docker with the Compose plugin | A running TinyCloud instance |
+| `full.sh` | Server operators | The Linux server that will host TinyCloud | Docker with the Compose plugin | A running TinyCloud instance and the `tinycloud` command |
 | `cli.sh` | Developers | A laptop or CI machine | Node.js 20+ and npm | The `tinycloud` command |
 
-The CLI also has a `server` namespace for day to day lifecycle tasks on a
-machine where TinyCloud is already installed:
+The full installer also installs the CLI on the server with a private Node.js
+runtime under the install directory, so the host does not need Node.js. The CLI
+also has a `server` namespace for day to day lifecycle tasks on a machine where
+TinyCloud is already installed:
 
 ```bash
 tinycloud server install
@@ -99,6 +101,10 @@ curl -fsSL https://raw.githubusercontent.com/FredyRivera-dev/tinycloud/main/inst
    written with mode `600`.
 6. Validates `docker/docker.prod.full.yml` with `docker compose config`.
 7. Builds and starts the stack, then waits for the web UI on loopback.
+8. Installs the `tinycloud` CLI with a private Node.js runtime under
+   `<install-dir>/runtime`. The host does not need Node.js or npm. The command
+   is placed in `/usr/local/bin` as root, or `~/.local/bin` as a regular user;
+   override it with `--cli-bin-dir` or `TC_CLI_BIN_DIR`.
 
 Resulting layout:
 
@@ -109,6 +115,8 @@ Resulting layout:
   app/                  Downloaded source tree
     docker/docker.prod.full.yml
     install/full.sh
+  cli/                  Installed CLI package
+  runtime/              Private Node.js runtime for the CLI
   backups/
     app-<timestamp>/    Previous source tree, kept on updates
 ```
@@ -125,11 +133,13 @@ the source tree never deletes them.
 --api-port <port>              Loopback API port, default 5950
 --cors-origin <origins>        Comma separated CORS origins
 --install-docker               Install Docker when missing
+--no-cli                       Do not install the tinycloud CLI
+--cli-bin-dir <path>           Directory for the tinycloud command
 --dry-run                      Print the plan and exit
 ```
 
 Environment equivalents: `TC_VERSION`, `TC_INSTALL_DIR`, `TC_WEB_PORT`,
-`TC_API_PORT`, `TC_CORS_ORIGIN`, `TC_REPO`.
+`TC_API_PORT`, `TC_CORS_ORIGIN`, `TC_CLI_BIN_DIR`, `TC_NODE_SERIES`, `TC_REPO`.
 
 Both web and API ports bind to `127.0.0.1` only. Reach the UI through an SSH
 tunnel, a local reverse proxy, or the Cloudflare tunnel TinyCloud manages
@@ -138,7 +148,9 @@ after setup.
 ## CLI installer
 
 The CLI installer puts the developer command on a laptop or CI machine. It
-does not start a server.
+does not start a server. On a TinyCloud server, the full installer already
+installs the same command with its own Node.js runtime, so this installer is
+only needed on development machines.
 
 ```bash
 curl -fsSL https://installer.tinycloudapp.online/installer/cli | bash
@@ -174,9 +186,10 @@ The project commands and the server commands are separate namespaces:
 | `tinycloud init|validate|inspect|diff|doctor|env|docs` | A user project with `tinycloud.json` | No | No |
 | `tinycloud server ...` | The TinyCloud server installed on this host | Yes, except `install` | No |
 
-Using the server namespace needs the CLI installed, so Node.js is present.
-On a server without Node.js, use `install/full.sh` directly and the plain
-`docker compose` commands it prints.
+The full installer provides the CLI and its Node.js runtime, so the server
+namespace works on a host without a system Node.js installation. The runtime
+lives under the install directory and is not added to the system `PATH`; only
+the `tinycloud` wrapper is.
 
 ### Commands
 
@@ -318,7 +331,8 @@ is exactly what `?v=main` is for.
 ## Updates and rollback
 
 Update by rerunning the full installer or `tinycloud server update`. The
-`.env`, Docker volumes and previous source tree are preserved.
+`.env`, Docker volumes, private CLI runtime and previous source tree are
+preserved; the CLI package is rebuilt from the new source tree.
 
 The web UI compares the version written by the installer with the latest
 release published by the installer Worker and shows a notice with the update

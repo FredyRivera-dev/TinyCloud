@@ -147,6 +147,10 @@ Compose and to `install/full.sh`. It needs an existing installation for
 every command except `install`, and it can be pointed at one with
 `--install-dir` or `TINYCLOUD_INSTALL_DIR`.
 
+The full server installer installs this CLI with a private Node.js runtime
+under the install directory, so a server does not need a system Node.js
+installation.
+
 ```sh
 tinycloud server install [--version X.Y.Z] [--install-dir <path>] [--dry-run]
 tinycloud server start   [--install-dir <path>] [--build]

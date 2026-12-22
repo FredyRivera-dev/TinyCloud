@@ -16,19 +16,19 @@ Push to GitHub. TinyCloud builds your stack, routes it to a domain, and keeps it
 curl -fsSL https://installer.tinycloudapp.online/installer/full | bash
 ```
 
-That downloads the latest published release, generates the instance secrets, and starts the production stack. Re-running the installer updates the source tree while preserving the `.env` and Docker volumes. Ports bind to loopback only.
+That downloads the latest published release, generates the instance secrets, starts the production stack, and installs the `tinycloud` CLI with a private Node.js runtime. Re-running the installer updates the source tree and CLI while preserving the `.env` and Docker volumes. Ports bind to loopback only.
 
 Pin an exact version with `?v=X.Y.Z`, or use `?v=main` for the development branch. See [`install/README.md`](install/README.md) for every option, version rule and security note.
 
 When a newer release is published, the web UI shows an update notice with the command to run. It only informs: TinyCloud never updates itself.
 
-**CLI (Node.js 20+), for preparing app repositories and managing an existing server:**
+**CLI (Node.js 20+), for laptops and CI machines:**
 
 ```bash
 curl -fsSL https://installer.tinycloudapp.online/installer/cli | bash
 ```
 
-This installs the `tinycloud` command used to create and validate `tinycloud.json` in your app repositories. It does not start a server.
+This installs the `tinycloud` command used to create and validate `tinycloud.json` in your app repositories. It does not start a server. The full installer already installs this command on the server with its own Node.js runtime.
 
 Once TinyCloud is installed on a host, the same binary manages that local installation. This namespace is Docker Compose only: it never calls the API, needs no login, and does not manage user projects or deployments.
 

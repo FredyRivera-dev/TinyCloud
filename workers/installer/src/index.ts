@@ -186,11 +186,11 @@ export function installerHelp(origin: string, version: string | null): string {
   return [
     "TinyCloud installers",
     "",
-    "Full server install (Linux, Docker required):",
+    "Full server install (Linux, Docker required, includes the TinyCloud CLI):",
     `  curl -fsSL ${origin}/installer/full | bash`,
     `  curl -fsSL ${origin}/installer/full?v=${exampleVersion} | bash`,
     "",
-    "CLI install for developers (Node.js 20+ required):",
+    "CLI install for laptops and CI (Node.js 20+ required):",
     `  curl -fsSL ${origin}/installer/cli | bash`,
     `  curl -fsSL ${origin}/installer/cli?v=${exampleVersion} | bash`,
     "",
