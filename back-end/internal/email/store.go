@@ -17,6 +17,11 @@ func NewStore(db *pgxpool.Pool) *Store {
 	return &Store{db: db}
 }
 
+// Pool exposes the underlying connection pool for singleton background loops.
+func (s *Store) Pool() *pgxpool.Pool {
+	return s.db
+}
+
 // Settings is the internal email configuration, including the encrypted key.
 type Settings struct {
 	Enabled          bool

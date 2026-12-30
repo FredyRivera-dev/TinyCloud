@@ -15,6 +15,7 @@ var (
 	ErrConfirmation      = errors.New("deployment confirmation is invalid")
 	ErrDuplicate         = errors.New("deployment already exists for this delivery or commit")
 	ErrCancelRequested   = errors.New("deployment cancellation was requested")
+	ErrCommandCancelled  = errors.New("runtime command cancellation was requested")
 	ErrConflict          = errors.New("deployment conflict")
 	ErrEnvNameInvalid    = errors.New("invalid environment variable name")
 	ErrEnvValueTooLarge  = errors.New("environment value is too large")

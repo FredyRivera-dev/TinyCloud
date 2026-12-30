@@ -30,6 +30,12 @@ COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 
+# Next.js image optimization and ISR use .next/cache. Create the mount point
+# so the production container can run with a read-only root filesystem and a
+# tmpfs there.
+RUN mkdir -p /app/.next/cache \
+    && chown -R nextjs:nodejs /app/.next/cache
+
 USER nextjs
 EXPOSE 3000
 

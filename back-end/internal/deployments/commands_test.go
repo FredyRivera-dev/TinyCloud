@@ -444,3 +444,28 @@ func TestContainerSnapshotShowsOnlyLatestSample(t *testing.T) {
 		t.Fatalf("expected only the newest snapshot, got %+v", rows)
 	}
 }
+
+func TestMarkCommandCancelledRequiresLeaseOwner(t *testing.T) {
+	f := newFixture(t)
+	p := f.project(slug("mark-command-cancelled"))
+	if _, err := f.store.EnqueueCommand(f.ctx, p.ID, deployments.CommandRestart, &f.userID); err != nil {
+		t.Fatalf("enqueue command: %v", err)
+	}
+	command, err := f.store.LeaseCommand(f.ctx, deployments.LeaseOptions{Owner: "deployer-a", TTL: time.Minute})
+	if err != nil {
+		t.Fatalf("lease command: %v", err)
+	}
+	if err := f.store.MarkCommandCancelled(f.ctx, command.ID, "deployer-b", "cancelled"); !errors.Is(err, deployments.ErrLeaseLost) {
+		t.Fatalf("mark with wrong owner = %v, want ErrLeaseLost", err)
+	}
+	if err := f.store.MarkCommandCancelled(f.ctx, command.ID, "deployer-a", "cancelled"); err != nil {
+		t.Fatalf("mark cancelled: %v", err)
+	}
+	got, err := f.store.LatestCommand(f.ctx, p.ID)
+	if err != nil {
+		t.Fatalf("latest command: %v", err)
+	}
+	if got.Status != deployments.CommandCancelled || got.Error != "cancelled" || got.CancelRequested {
+		t.Fatalf("command = %s/%q cancel_requested=%v, want cancelled", got.Status, got.Error, got.CancelRequested)
+	}
+}

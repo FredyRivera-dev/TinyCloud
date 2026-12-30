@@ -90,6 +90,20 @@ services:
       # Shared secret for the private deployer control channel. Change it in
       # .env together with the deployer service below.
       DEPLOYER_TOKEN: ${DEPLOYER_TOKEN:-dev-only-deployer-token-change-me-please}
+      # Admin Stats dashboard scrapes the deployer's internal metrics listener.
+      DEPLOYER_METRICS_URL: ${DEPLOYER_METRICS_URL:-http://deployer:9091/metrics}
+      # Backups are opt-in in development; the API image includes pg_dump and
+      # the backup volume is shared with `tinycloud server backup` in prod.
+      BACKUP_ENABLED: ${BACKUP_ENABLED:-false}
+      BACKUP_DIR: /var/lib/tinycloud/backups
+      BACKUP_INTERVAL: ${BACKUP_INTERVAL:-24h}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+      BACKUP_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
+      BACKUP_S3_REGION: ${BACKUP_S3_REGION:-auto}
+      BACKUP_S3_PREFIX: ${BACKUP_S3_PREFIX:-tinycloud}
+      BACKUP_S3_ACCESS_KEY_ID: ${BACKUP_S3_ACCESS_KEY_ID:-}
+      BACKUP_S3_SECRET_ACCESS_KEY: ${BACKUP_S3_SECRET_ACCESS_KEY:-}
     stop_grace_period: 30s
     ports:
       # Debug only: keep the API private to the host.
@@ -97,6 +111,7 @@ services:
     volumes:
       - /proc:/host/proc:ro
       - /:/host:ro
+      - tinycloud-dev-backups:/var/lib/tinycloud/backups
     depends_on:
       db:
         condition: service_healthy
@@ -128,6 +143,7 @@ services:
       CLOUDFLARED_IMAGE: ${CLOUDFLARED_IMAGE:-cloudflare/cloudflared:2026.10.3}
       DEPLOYER_WORK_DIR: /var/lib/tinycloud/deployer
       DEPLOYER_PROBE: ${DEPLOYER_PROBE:-true}
+      DEPLOYER_WORKERS: ${DEPLOYER_WORKERS:-2}
       DEPLOYER_LEASE_TTL: ${DEPLOYER_LEASE_TTL:-2m}
       DEPLOYER_HEARTBEAT: ${DEPLOYER_HEARTBEAT:-20s}
       DEPLOYER_POLL_INTERVAL: ${DEPLOYER_POLL_INTERVAL:-5s}
@@ -135,6 +151,8 @@ services:
       DEPLOYER_VOLUME_INTERVAL: ${DEPLOYER_VOLUME_INTERVAL:-5m}
       DEPLOYER_RETENTION_DAYS: ${DEPLOYER_RETENTION_DAYS:-90}
       DEPLOYER_LOG_RETENTION_DAYS: ${DEPLOYER_LOG_RETENTION_DAYS:-14}
+      TINYCLOUD_VERSION: ${TINYCLOUD_VERSION:-dev}
+      METRICS_ADDR: 0.0.0.0:9091
       COMPOSE_DISABLE_ENV_FILE: "1"
     stop_grace_period: 30s
     volumes:
@@ -178,6 +196,9 @@ volumes:
     labels:
       tinycloud.infra: "true"
   tinycloud-dev-deployer-work:
+    labels:
+      tinycloud.infra: "true"
+  tinycloud-dev-backups:
     labels:
       tinycloud.infra: "true"
 

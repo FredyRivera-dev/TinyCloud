@@ -15,7 +15,32 @@ const (
 	defaultPoolMaxIdle        = 5 * time.Minute
 	defaultPoolHealthPeriod   = 30 * time.Second
 	defaultPoolConnectTimeout = 10 * time.Second
+
+	defaultBackupDir           = "/var/lib/tinycloud/backups"
+	defaultBackupInterval      = 24 * time.Hour
+	defaultBackupRetentionDays = 14
 )
+
+// BackupConfig controls scheduled Postgres logical backups and the optional
+// S3-compatible remote copy (AWS S3, Cloudflare R2, MinIO, ...).
+type BackupConfig struct {
+	DatabaseURL   string
+	Enabled       bool
+	Dir           string
+	Interval      time.Duration
+	RetentionDays int
+	S3Endpoint    string
+	S3Bucket      string
+	S3Region      string
+	S3Prefix      string
+	S3AccessKeyID string
+	S3SecretKey   string
+}
+
+// S3Enabled reports whether a remote bucket is configured.
+func (c BackupConfig) S3Enabled() bool {
+	return strings.TrimSpace(c.S3Bucket) != ""
+}
 
 // Config holds every runtime setting for the API. Everything is environment
 // driven so the same binary works locally, in docker compose and in a managed
@@ -24,6 +49,7 @@ type Config struct {
 	Host               string
 	Port               string
 	DatabaseURL        string
+	Backup             BackupConfig
 	JWTSecret          string
 	JWTExpiry          time.Duration
 	CORSOrigins        []string
@@ -59,6 +85,9 @@ type Config struct {
 	GitHubAPIBaseURL         string
 	GitHubWebBaseURL         string
 	DeployerToken            string
+	// DeployerMetricsURL is the deployer's internal Prometheus endpoint that
+	// the admin Stats dashboard aggregates. Empty disables that section.
+	DeployerMetricsURL string
 
 	// Database pool tuning. The defaults are deliberately conservative: one
 	// API instance should not exhaust Postgres max_connections, while MinConns
@@ -101,6 +130,7 @@ func Load() (Config, error) {
 		GitHubAPIBaseURL:         env("GITHUB_API_BASE_URL", "https://api.github.com"),
 		GitHubWebBaseURL:         env("GITHUB_WEB_BASE_URL", "https://github.com"),
 		DeployerToken:            strings.TrimSpace(os.Getenv("DEPLOYER_TOKEN")),
+		DeployerMetricsURL:       strings.TrimSpace(os.Getenv("DEPLOYER_METRICS_URL")),
 
 		DBPoolMax:               defaultPoolMax,
 		DBPoolMin:               defaultPoolMin,
@@ -113,6 +143,11 @@ func Load() (Config, error) {
 	if cfg.DatabaseURL == "" {
 		return Config{}, fmt.Errorf("DATABASE_URL is required")
 	}
+	backupCfg, err := loadBackupConfig(cfg.DatabaseURL)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Backup = backupCfg
 	if len(cfg.JWTSecret) < 16 {
 		return Config{}, fmt.Errorf("JWT_SECRET must be at least 16 characters")
 	}
@@ -156,6 +191,10 @@ func Load() (Config, error) {
 	}
 	if cfg.DeployerToken != "" && len(cfg.DeployerToken) < 24 {
 		return Config{}, fmt.Errorf("DEPLOYER_TOKEN must be at least 24 characters")
+	}
+	if cfg.DeployerMetricsURL != "" &&
+		!strings.HasPrefix(cfg.DeployerMetricsURL, "http://") && !strings.HasPrefix(cfg.DeployerMetricsURL, "https://") {
+		return Config{}, fmt.Errorf("DEPLOYER_METRICS_URL must start with http:// or https://")
 	}
 	if cfg.ConnectorIngressNetwork == "" {
 		return Config{}, fmt.Errorf("CONNECTOR_INGRESS_NETWORK must not be empty")
@@ -202,6 +241,67 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	return cfg, nil
+}
+
+// LoadBackup parses only the settings needed by the one-shot backup/restore
+// subcommands, so they do not require API secrets such as JWT_SECRET.
+func LoadBackup() (BackupConfig, error) {
+	cfg, err := loadBackupConfig(strings.TrimSpace(os.Getenv("DATABASE_URL")))
+	if err != nil {
+		return BackupConfig{}, err
+	}
+	return cfg, nil
+}
+
+func loadBackupConfig(databaseURL string) (BackupConfig, error) {
+	cfg := BackupConfig{
+		DatabaseURL:   databaseURL,
+		Dir:           env("BACKUP_DIR", defaultBackupDir),
+		S3Endpoint:    strings.TrimRight(strings.TrimSpace(os.Getenv("BACKUP_S3_ENDPOINT")), "/"),
+		S3Bucket:      strings.TrimSpace(os.Getenv("BACKUP_S3_BUCKET")),
+		S3Region:      env("BACKUP_S3_REGION", env("AWS_REGION", "auto")),
+		S3Prefix:      strings.Trim(strings.TrimSpace(env("BACKUP_S3_PREFIX", "tinycloud")), "/"),
+		S3AccessKeyID: strings.TrimSpace(os.Getenv("BACKUP_S3_ACCESS_KEY_ID")),
+		S3SecretKey:   strings.TrimSpace(os.Getenv("BACKUP_S3_SECRET_ACCESS_KEY")),
+	}
+	if cfg.DatabaseURL == "" {
+		return BackupConfig{}, fmt.Errorf("DATABASE_URL is required")
+	}
+	enabled, err := strconv.ParseBool(env("BACKUP_ENABLED", "false"))
+	if err != nil {
+		return BackupConfig{}, fmt.Errorf("BACKUP_ENABLED must be true or false")
+	}
+	cfg.Enabled = enabled
+	if strings.TrimSpace(cfg.Dir) == "" {
+		return BackupConfig{}, fmt.Errorf("BACKUP_DIR must not be empty")
+	}
+	interval, err := time.ParseDuration(env("BACKUP_INTERVAL", defaultBackupInterval.String()))
+	if err != nil || interval < time.Minute {
+		return BackupConfig{}, fmt.Errorf("BACKUP_INTERVAL must be a duration of at least 1m")
+	}
+	cfg.Interval = interval
+	retention, err := strconv.Atoi(env("BACKUP_RETENTION_DAYS", strconv.Itoa(defaultBackupRetentionDays)))
+	if err != nil || retention < 1 || retention > 3650 {
+		return BackupConfig{}, fmt.Errorf("BACKUP_RETENTION_DAYS must be an integer between 1 and 3650")
+	}
+	cfg.RetentionDays = retention
+	if cfg.S3Prefix == "" {
+		cfg.S3Prefix = "tinycloud"
+	}
+	if (cfg.S3AccessKeyID == "") != (cfg.S3SecretKey == "") {
+		return BackupConfig{}, fmt.Errorf("BACKUP_S3_ACCESS_KEY_ID and BACKUP_S3_SECRET_ACCESS_KEY must be set together")
+	}
+	if cfg.S3Bucket == "" && (cfg.S3Endpoint != "" || cfg.S3AccessKeyID != "") {
+		return BackupConfig{}, fmt.Errorf("BACKUP_S3_BUCKET is required when S3 backup settings are set")
+	}
+	if cfg.S3Bucket != "" && cfg.S3Region == "" {
+		return BackupConfig{}, fmt.Errorf("BACKUP_S3_REGION must not be empty")
+	}
+	if cfg.S3Endpoint != "" &&
+		!strings.HasPrefix(cfg.S3Endpoint, "http://") && !strings.HasPrefix(cfg.S3Endpoint, "https://") {
+		return BackupConfig{}, fmt.Errorf("BACKUP_S3_ENDPOINT must start with http:// or https://")
+	}
 	return cfg, nil
 }
 

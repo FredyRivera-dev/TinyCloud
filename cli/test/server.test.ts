@@ -8,11 +8,16 @@ import {
   defaultServerInstallDir,
   planServerInstall,
   resolveServerInstall,
+  resolveServerRestoreBackup,
+  runServerBackup,
   runServerCompose,
   runServerInstallPlan,
   runServerProcess,
+  runServerRestore,
+  serverBackupArgs,
   serverLogsArgs,
   serverRestartArgs,
+  serverRestoreRunArgs,
   serverStartArgs,
   serverStatusArgs,
   serverStopArgs,
@@ -228,5 +233,203 @@ test("runServerProcess reports a missing executable", async () => {
   await assert.rejects(
     runServerProcess("tinycloud-definitely-missing-command", []),
     /not installed or not in PATH/,
+  );
+});
+
+test("server backup and restore argument builders are strict", () => {
+  assert.deepEqual(serverBackupArgs(), ["run", "--rm", "--no-deps", "api", "backup"]);
+  assert.deepEqual(serverRestoreRunArgs(), [
+    "run",
+    "--rm",
+    "--no-deps",
+    "api",
+    "restore",
+  ]);
+  assert.deepEqual(serverRestoreRunArgs({ backup: "tinycloud-20261229T100000Z.dump" }), [
+    "run",
+    "--rm",
+    "--no-deps",
+    "api",
+    "restore",
+    "--",
+    "tinycloud-20261229T100000Z.dump",
+  ]);
+  assert.deepEqual(serverRestoreRunArgs({ hostBackupPath: "/opt/tinycloud/backups/a.dump" }), [
+    "run",
+    "--rm",
+    "--no-deps",
+    "--volume",
+    "/opt/tinycloud/backups/a.dump:/restore.dump:ro",
+    "api",
+    "restore",
+    "/restore.dump",
+  ]);
+  assert.deepEqual(
+    serverRestoreRunArgs({ remoteKey: "tinycloud/tinycloud-20261229T100000Z.dump" }),
+    [
+      "run",
+      "--rm",
+      "--no-deps",
+      "api",
+      "restore",
+      "--remote=tinycloud/tinycloud-20261229T100000Z.dump",
+    ],
+  );
+  assert.throws(
+    () => serverRestoreRunArgs({ backup: "a.dump", remoteKey: "b.dump" }),
+    /either a local backup or --remote/,
+  );
+  assert.throws(() => serverRestoreRunArgs({ remoteKey: "  " }), /must not be empty/);
+  assert.throws(() => serverRestoreRunArgs({ backup: "bad\nname" }), /Invalid backup name/);
+});
+
+test("resolveServerRestoreBackup finds host paths, install backups and volume names", async (t) => {
+  const root = await tempRoot(t);
+  const install = await createInstall(root);
+  const hostBackup = path.join(root, "manual.dump");
+  await writeFile(hostBackup, "dump");
+  const preUpdateDir = path.join(install.installDir, "backups");
+  await mkdir(preUpdateDir, { recursive: true });
+  const preUpdate = path.join(preUpdateDir, "pre-update-20261229T100000Z.dump");
+  await writeFile(preUpdate, "pre-update");
+
+  assert.deepEqual(await resolveServerRestoreBackup(install, hostBackup), {
+    hostBackupPath: hostBackup,
+  });
+  assert.deepEqual(
+    await resolveServerRestoreBackup(install, "pre-update-20261229T100000Z.dump"),
+    { hostBackupPath: preUpdate },
+  );
+  assert.deepEqual(
+    await resolveServerRestoreBackup(install, "tinycloud-20261229T100000Z.dump"),
+    { backup: "tinycloud-20261229T100000Z.dump" },
+  );
+  await assert.rejects(
+    resolveServerRestoreBackup(install, preUpdateDir),
+    /is a directory/,
+  );
+  await assert.rejects(
+    resolveServerRestoreBackup(install, "missing/dir/backup.dump"),
+    /Backup file not found/,
+  );
+});
+
+test("runServerBackup waits for the database and runs a one-shot backup", async (t) => {
+  const root = await tempRoot(t);
+  const install = await createInstall(root);
+  const calls: string[][] = [];
+  const code = await runServerBackup(install, {
+    runProcess: async (command, args) => {
+      assert.equal(command, "docker");
+      calls.push([...args]);
+      return 0;
+    },
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(calls, [
+    composeArgs(install, ["up", "-d", "--wait", "db"]),
+    composeArgs(install, serverBackupArgs()),
+  ]);
+});
+
+test("runServerRestore requires confirmation and restores with services restarted", async (t) => {
+  const root = await tempRoot(t);
+  const install = await createInstall(root);
+  const calls: string[][] = [];
+  let ran = false;
+  await assert.rejects(
+    runServerRestore(install, {
+      runProcess: async () => {
+        ran = true;
+        return 0;
+      },
+    }),
+    /pass --yes/,
+  );
+  assert.equal(ran, false);
+
+  const code = await runServerRestore(install, {
+    yes: true,
+    backup: "tinycloud-20261229T100000Z.dump",
+    runProcess: async (_command, args) => {
+      calls.push([...args]);
+      return 0;
+    },
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(calls, [
+    composeArgs(install, ["stop", "api", "deployer", "web"]),
+    composeArgs(install, ["up", "-d", "--wait", "db"]),
+    composeArgs(install, serverRestoreRunArgs({ backup: "tinycloud-20261229T100000Z.dump" })),
+    composeArgs(install, ["up", "-d", "api", "deployer", "web"]),
+  ]);
+});
+
+test("runServerRestore restarts app containers even when restore fails", async (t) => {
+  const root = await tempRoot(t);
+  const install = await createInstall(root);
+  const calls: string[][] = [];
+  const code = await runServerRestore(install, {
+    yes: true,
+    remoteKey: "tinycloud/tinycloud-20261229T100000Z.dump",
+    runProcess: async (_command, args) => {
+      calls.push([...args]);
+      const tail = args.slice(-4).join(" ");
+      if (tail.includes("api restore")) return 9;
+      return 0;
+    },
+  });
+  assert.equal(code, 9);
+  assert.equal(calls.length, 4);
+  assert.deepEqual(
+    calls[2],
+    composeArgs(
+      install,
+      serverRestoreRunArgs({ remoteKey: "tinycloud/tinycloud-20261229T100000Z.dump" }),
+    ),
+  );
+  assert.deepEqual(calls[3], composeArgs(install, ["up", "-d", "api", "deployer", "web"]));
+});
+
+test("runServerRestore restarts app containers even when stopping fails", async (t) => {
+  const root = await tempRoot(t);
+  const install = await createInstall(root);
+  const calls: string[][] = [];
+  const code = await runServerRestore(install, {
+    yes: true,
+    runProcess: async (_command, args) => {
+      calls.push([...args]);
+      if (args.includes("stop")) return 7;
+      return 0;
+    },
+  });
+  assert.equal(code, 7);
+  assert.deepEqual(calls, [
+    composeArgs(install, ["stop", "api", "deployer", "web"]),
+    composeArgs(install, ["up", "-d", "api", "deployer", "web"]),
+  ]);
+});
+
+test("runServerRestore mounts host backups read-only", async (t) => {
+  const root = await tempRoot(t);
+  const install = await createInstall(root);
+  const hostBackup = path.join(root, "pre-update.dump");
+  await writeFile(hostBackup, "dump");
+  const calls: string[][] = [];
+  const code = await runServerRestore(install, {
+    yes: true,
+    backup: hostBackup,
+    runProcess: async (_command, args) => {
+      calls.push([...args]);
+      return 0;
+    },
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(
+    calls[2],
+    composeArgs(
+      install,
+      serverRestoreRunArgs({ hostBackupPath: hostBackup }),
+    ),
   );
 });

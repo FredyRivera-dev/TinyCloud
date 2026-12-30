@@ -20,6 +20,8 @@ tinycloud server stop
 tinycloud server restart
 tinycloud server status
 tinycloud server logs
+tinycloud server backup
+tinycloud server restore [backup] --yes
 tinycloud server update
 ```
 
@@ -95,13 +97,15 @@ curl -fsSL https://raw.githubusercontent.com/FredyRivera-dev/tinycloud/main/inst
 3. Installs it into `/opt/tinycloud` as root, or into
    `~/.local/share/tinycloud` as a regular user. Override with
    `--install-dir` or `TC_INSTALL_DIR`.
-4. Preserves any previous source tree under `backups/app-<timestamp>`.
-5. Creates `.env` only when needed. On updates the existing secrets are
+4. On an existing installation, writes a pre-update Postgres backup to
+   `backups/pre-update-<timestamp>.dump` and aborts if the backup fails.
+5. Preserves any previous source tree under `backups/app-<timestamp>`.
+6. Creates `.env` only when needed. On updates the existing secrets are
    kept untouched. New secrets are generated locally and the file is
    written with mode `600`.
-6. Validates `docker/docker.prod.full.yml` with `docker compose config`.
-7. Builds and starts the stack, then waits for the web UI on loopback.
-8. Installs the `tinycloud` CLI with a private Node.js runtime under
+7. Validates `docker/docker.prod.full.yml` with `docker compose config`.
+8. Builds and starts the stack, then waits for the web UI on loopback.
+9. Installs the `tinycloud` CLI with a private Node.js runtime under
    `<install-dir>/runtime`. The host does not need Node.js or npm. The command
    is placed in `/usr/local/bin` as root, or `~/.local/bin` as a regular user;
    override it with `--cli-bin-dir` or `TC_CLI_BIN_DIR`.
@@ -118,11 +122,12 @@ Resulting layout:
   cli/                  Installed CLI package
   runtime/              Private Node.js runtime for the CLI
   backups/
-    app-<timestamp>/    Previous source tree, kept on updates
+    app-<timestamp>/              Previous source tree, kept on updates
+    pre-update-<timestamp>.dump   Postgres backup taken before an update
 ```
 
-Docker named volumes hold the instance database and deployer work. Replacing
-the source tree never deletes them.
+Docker named volumes hold the instance database, scheduled Postgres backups
+and deployer work. Replacing the source tree never deletes them.
 
 ### Options
 
@@ -200,6 +205,8 @@ tinycloud server stop    [--install-dir <path>] [--timeout <seconds>]
 tinycloud server restart [--install-dir <path>] [--build]
 tinycloud server status  [--install-dir <path>] [--json]
 tinycloud server logs    [service] [--install-dir <path>] [-f] [--tail <n|all>]
+tinycloud server backup  [--install-dir <path>]
+tinycloud server restore [backup] [--remote <key>] [--install-dir <path>] --yes
 tinycloud server update  [--version X.Y.Z] [--install-dir <path>] [--dry-run]
 ```
 
@@ -217,6 +224,12 @@ Semantics:
 - `restart` runs `docker compose restart`, or `up -d --build` with `--build`.
 - `status` runs `docker compose ps`.
 - `logs` runs `docker compose logs` with `--tail 100` by default.
+- `backup` waits for `db` and runs a one-shot API container that writes a
+  `pg_dump -Fc` backup to the shared backup volume (and uploads it when S3 is
+  configured).
+- `restore` requires `--yes`, stops `api`, `deployer` and `web`, restores a
+  local backup name/volume file, a host path, or a `--remote` S3 key, and
+  starts the app containers again even if the restore fails.
 
 ### Finding the installation
 
@@ -328,11 +341,57 @@ The raw scripts committed in `install/` keep the `__TINYCLOUD_VERSION__`
 placeholder and fall back to `main` when run directly from the branch, which
 is exactly what `?v=main` is for.
 
+## Backups and observability
+
+The production stack enables scheduled Postgres backups by default
+(`BACKUP_ENABLED=true`). The API runs `pg_dump -Fc` on `BACKUP_INTERVAL`
+(default `24h`), writes dumps to `/var/lib/tinycloud/backups` in the
+`tinycloud-backups` volume, and prunes dumps older than `BACKUP_RETENTION_DAYS`
+(default `14`). To keep an off-host copy, configure the S3-compatible settings
+in `.env`:
+
+```text
+BACKUP_S3_ENDPOINT=             # empty for AWS S3; URL for R2, MinIO, ...
+BACKUP_S3_BUCKET=
+BACKUP_S3_REGION=auto           # AWS region, or auto for R2/MinIO
+BACKUP_S3_PREFIX=tinycloud
+BACKUP_S3_ACCESS_KEY_ID=
+BACKUP_S3_SECRET_ACCESS_KEY=
+```
+
+With AWS S3 the endpoint defaults to `https://s3.<region>.amazonaws.com`.
+Restore from the remote copy with
+`tinycloud server restore --remote <key> --yes`; the same S3 settings must be
+present in `.env`. A bare local filename passed to `restore` is looked up in
+the local backup volume, while an existing path on the host is mounted
+read-only into the one-shot restore container.
+
+A database dump is not a complete instance backup. Keep `.env` and
+`POSTGRES_PASSWORD`, `ENCRYPTION_KEY` (and `JWT_SECRET` when `ENCRYPTION_KEY`
+is unset), `JWT_SECRET` for sessions, and `DEPLOYER_TOKEN`: without them the
+restored instance cannot decrypt stored Cloudflare, GitHub and environment
+secrets or let the API and deployer authenticate each other.
+
+Prometheus metrics are exposed on the API at `GET /metrics` on the loopback
+API port (`127.0.0.1:5950` by default). The deployer exposes an internal
+listener configured by `METRICS_ADDR` (default `127.0.0.1:9091`; production
+Compose binds `0.0.0.0:9091` only on the Compose network, not on a host port;
+set `off` or empty to disable). Both endpoints are unauthenticated and should
+stay off the public internet. `DEPLOYER_WORKERS` controls concurrent deployer
+workers (1-16, default `2`), while project exclusivity and queue leases keep
+individual projects safe. The admin **Stats** page includes a live **Metrics**
+section backed by the authenticated `GET /admin/stats/metrics` endpoint; it
+aggregates the API registry with the deployer listener through
+`DEPLOYER_METRICS_URL` (the Compose stacks set
+`http://deployer:9091/metrics` automatically).
+
 ## Updates and rollback
 
 Update by rerunning the full installer or `tinycloud server update`. The
 `.env`, Docker volumes, private CLI runtime and previous source tree are
-preserved; the CLI package is rebuilt from the new source tree.
+preserved; the CLI package is rebuilt from the new source tree. Before
+replacing the source tree, the installer stops at a failed pre-update backup
+instead of continuing with a possibly unsafe update.
 
 The web UI compares the version written by the installer with the latest
 release published by the installer Worker and shows a notice with the update
@@ -341,9 +400,11 @@ and an offline server simply shows no notice.
 
 Rolling back the source to an older release is possible by rerunning the
 installer with that version, but database migrations are forward only. An
-older API binary may refuse to run against a newer schema. Back up the
-instance database before updating a production instance, and treat source
-rollback as a recovery step to rehearse, not as a guarantee.
+older API binary may refuse to run against a newer schema. The installer
+takes a pre-update database dump first; to recover, run
+`tinycloud server restore <backup> --yes` with that dump and the original
+`.env`. Treat source rollback as a recovery step to rehearse, not as a
+guarantee.
 
 ## Security notes
 

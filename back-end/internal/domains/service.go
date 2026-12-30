@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"tinycloud/backend/internal/cloudflare"
+	"tinycloud/backend/internal/leader"
 	"tinycloud/backend/internal/secrets"
 )
 
@@ -445,7 +446,7 @@ func (s *Service) ReconcileLoop(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		interval = 5 * time.Minute
 	}
-	s.Reconcile(ctx)
+	leader.RunOnce(ctx, s.store.Pool(), leader.KeyDomainReconcile, s.logger, s.Reconcile)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -453,7 +454,7 @@ func (s *Service) ReconcileLoop(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.Reconcile(ctx)
+			leader.RunOnce(ctx, s.store.Pool(), leader.KeyDomainReconcile, s.logger, s.Reconcile)
 		}
 	}
 }

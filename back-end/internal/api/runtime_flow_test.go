@@ -71,7 +71,7 @@ func newFlow(t *testing.T) *flow {
 	emailService := email.NewService(email.NewStore(pool), cipher, domainService, "http://127.0.0.1:1", "", "", logger)
 	srv := New(config.Config{DeployerToken: "deployer-token"}, pool, users.NewStore(pool), projects.NewStore(pool),
 		hoststats.NewStore(pool), domainService, github.NewService(github.NewStore(pool), cipher, "", "", logger),
-		store, dbstudio.NewStore(pool), cipher, authManager, emailService, logger)
+		store, dbstudio.NewStore(pool), cipher, authManager, emailService, nil, logger)
 
 	f := &flow{t: t, ctx: ctx, pool: pool, handler: srv.Handler(), store: store, userID: uuid.NewString()}
 	name := "f" + strings.ReplaceAll(f.userID, "-", "")[:12]

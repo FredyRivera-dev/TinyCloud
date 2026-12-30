@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { pathExists } from "./utils.js";
@@ -384,4 +384,165 @@ export function serverLogsArgs(
     args.push(service);
   }
   return args;
+}
+
+function validateBackupArgument(value: string, label: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) throw new Error(`${label} must not be empty`);
+  if (/[\0\r\n]/.test(trimmed)) throw new Error(`Invalid ${label}`);
+  return trimmed;
+}
+
+export function serverBackupArgs(): string[] {
+  return ["run", "--rm", "--no-deps", "api", "backup"];
+}
+
+export interface ServerRestoreTarget {
+  backup?: string | undefined;
+  hostBackupPath?: string | undefined;
+  remoteKey?: string | undefined;
+}
+
+export function serverRestoreRunArgs(target: ServerRestoreTarget = {}): string[] {
+  const hasLocal = Boolean(target.backup?.trim() || target.hostBackupPath?.trim());
+  const remoteKey =
+    target.remoteKey !== undefined
+      ? validateBackupArgument(target.remoteKey, "remote backup key")
+      : undefined;
+  if (remoteKey && hasLocal) {
+    throw new Error("Pass either a local backup or --remote, not both");
+  }
+  if (remoteKey) {
+    return ["run", "--rm", "--no-deps", "api", "restore", `--remote=${remoteKey}`];
+  }
+  if (target.hostBackupPath?.trim()) {
+    const hostPath = validateBackupArgument(target.hostBackupPath, "backup path");
+    return [
+      "run",
+      "--rm",
+      "--no-deps",
+      "--volume",
+      `${hostPath}:/restore.dump:ro`,
+      "api",
+      "restore",
+      "/restore.dump",
+    ];
+  }
+  if (target.backup?.trim()) {
+    const backup = validateBackupArgument(target.backup, "backup name");
+    return ["run", "--rm", "--no-deps", "api", "restore", "--", backup];
+  }
+  return ["run", "--rm", "--no-deps", "api", "restore"];
+}
+
+export async function resolveServerRestoreBackup(
+  install: ServerInstall,
+  rawBackup: string,
+): Promise<{ backup?: string; hostBackupPath?: string }> {
+  const value = validateBackupArgument(rawBackup, "backup path");
+  const candidates: string[] = [];
+  if (path.isAbsolute(value)) {
+    candidates.push(path.resolve(value));
+  } else {
+    candidates.push(path.resolve(value));
+    candidates.push(path.resolve(install.installDir, value));
+    candidates.push(path.resolve(install.installDir, "backups", value));
+  }
+
+  let directoryMatch: string | undefined;
+  for (const candidate of candidates) {
+    try {
+      const info = await stat(candidate);
+      if (info.isFile()) return { hostBackupPath: candidate };
+      if (info.isDirectory() && directoryMatch === undefined) directoryMatch = candidate;
+    } catch {
+      // Try the next location; a bare filename may refer to the backup volume.
+    }
+  }
+  if (directoryMatch !== undefined) {
+    throw new Error(`Backup path is a directory: ${directoryMatch}`);
+  }
+  if (
+    !path.isAbsolute(value) &&
+    !value.includes("/") &&
+    !value.includes("\\") &&
+    !value.startsWith("-")
+  ) {
+    return { backup: value };
+  }
+  throw new Error(`Backup file not found: ${value}`);
+}
+
+export interface ServerRestoreOptions extends ComposeRunOptions {
+  yes?: boolean | undefined;
+  backup?: string | undefined;
+  remoteKey?: string | undefined;
+}
+
+async function waitForDatabase(
+  install: ServerInstall,
+  options: ComposeRunOptions,
+): Promise<number> {
+  return await runServerCompose(install, ["up", "-d", "--wait", "db"], options);
+}
+
+export async function runServerBackup(
+  install: ServerInstall,
+  options: ComposeRunOptions = {},
+): Promise<number> {
+  const dbCode = await waitForDatabase(install, options);
+  if (dbCode !== 0) return dbCode;
+  return await runServerCompose(install, serverBackupArgs(), options);
+}
+
+export async function runServerRestore(
+  install: ServerInstall,
+  options: ServerRestoreOptions = {},
+): Promise<number> {
+  if (!options.yes) {
+    throw new Error("Restore overwrites the current database; pass --yes to confirm");
+  }
+  if (options.backup?.trim() && options.remoteKey?.trim()) {
+    throw new Error("Pass either a local backup or --remote, not both");
+  }
+  let target: ServerRestoreTarget = {};
+  if (options.remoteKey !== undefined) {
+    target = { remoteKey: options.remoteKey };
+  } else if (options.backup?.trim()) {
+    target = await resolveServerRestoreBackup(install, options.backup);
+  }
+  const restoreArgs = serverRestoreRunArgs(target);
+  const composeOptions: ComposeRunOptions = {
+    ...(options.env ? { env: options.env } : {}),
+    ...(options.cwd ? { cwd: options.cwd } : {}),
+    ...(options.runProcess ? { runProcess: options.runProcess } : {}),
+  };
+
+  const stopCode = await runServerCompose(
+    install,
+    ["stop", "api", "deployer", "web"],
+    composeOptions,
+  );
+
+  let restoreCode = stopCode;
+  try {
+    if (stopCode === 0) {
+      const dbCode = await waitForDatabase(install, composeOptions);
+      if (dbCode !== 0) {
+        restoreCode = dbCode;
+      } else {
+        restoreCode = await runServerCompose(install, restoreArgs, composeOptions);
+      }
+    }
+  } finally {
+    // Bring the app containers back even if stopping partially failed or the
+    // restore failed, so a failed restore never leaves the instance down.
+    const startCode = await runServerCompose(
+      install,
+      ["up", "-d", "api", "deployer", "web"],
+      composeOptions,
+    );
+    if (restoreCode === 0 && startCode !== 0) restoreCode = startCode;
+  }
+  return restoreCode;
 }

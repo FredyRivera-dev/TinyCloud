@@ -14,6 +14,7 @@ import (
 	"tinycloud/backend/internal/email"
 	"tinycloud/backend/internal/github"
 	"tinycloud/backend/internal/hoststats"
+	"tinycloud/backend/internal/metrics"
 	"tinycloud/backend/internal/projects"
 	"tinycloud/backend/internal/secrets"
 	"tinycloud/backend/internal/updates"
@@ -35,6 +36,7 @@ type Server struct {
 	auth        *auth.Manager
 	authLimiter *rateLimiter
 	updates     *updates.Service
+	metrics     *metrics.Metrics
 	sseSlots    chan struct{}
 	logger      *slog.Logger
 	mux         *http.ServeMux
@@ -53,8 +55,12 @@ func New(
 	cipher *secrets.Cipher,
 	authManager *auth.Manager,
 	emailService *email.Service,
+	metricsRegistry *metrics.Metrics,
 	logger *slog.Logger,
 ) *Server {
+	if metricsRegistry == nil {
+		metricsRegistry = metrics.New("api", cfg.Version)
+	}
 	s := &Server{
 		cfg:         cfg,
 		db:          db,
@@ -70,6 +76,7 @@ func New(
 		auth:        authManager,
 		authLimiter: newRateLimiter(),
 		updates:     updates.New(cfg.Version, cfg.InstallerURL),
+		metrics:     metricsRegistry,
 		sseSlots:    make(chan struct{}, maxConcurrentEventStreams),
 		logger:      logger,
 	}
@@ -81,6 +88,9 @@ func (s *Server) routes() {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	// The metrics endpoint is unauthenticated by design: the API and its web
+	// proxy are loopback-only, and the Next.js proxy only forwards /api/*.
+	mux.Handle("GET /metrics", s.metrics.Handler())
 	mux.Handle("GET /system/version", s.requireAuth(http.HandlerFunc(s.handleSystemVersion)))
 
 	mux.HandleFunc("POST /auth/login", s.handleLogin)
@@ -116,6 +126,7 @@ func (s *Server) routes() {
 
 	mux.Handle("GET /admin/stats/overview", s.requireAdmin(http.HandlerFunc(s.handleStatsOverview)))
 	mux.Handle("GET /admin/stats/history", s.requireAdmin(http.HandlerFunc(s.handleStatsHistory)))
+	mux.Handle("GET /admin/stats/metrics", s.requireAdmin(http.HandlerFunc(s.handleStatsMetrics)))
 
 	mux.Handle("GET /admin/domains", s.requireAdmin(http.HandlerFunc(s.handleListDomains)))
 	mux.Handle("POST /admin/domains", s.requireAdmin(http.HandlerFunc(s.handleLinkDomain)))

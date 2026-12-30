@@ -9,6 +9,7 @@ import (
 
 	"tinycloud/backend/internal/deployments"
 	"tinycloud/backend/internal/hoststats"
+	"tinycloud/backend/internal/metrics"
 )
 
 func (s *Server) handleStatsOverview(w http.ResponseWriter, r *http.Request) {
@@ -97,6 +98,18 @@ func (s *Server) handleStatsOverview(w http.ResponseWriter, r *http.Request) {
 		"projects":        projects,
 		"deployer_online": online,
 	})
+}
+
+func (s *Server) handleStatsMetrics(w http.ResponseWriter, r *http.Request) {
+	snapshot, err := s.metrics.Snapshot(r.Context(), metrics.SnapshotOptions{
+		DeployerURL: s.cfg.DeployerMetricsURL,
+	})
+	if err != nil {
+		s.logger.Error("collect stats metrics failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal", "Internal server error")
+		return
+	}
+	writeJSON(w, http.StatusOK, snapshot)
 }
 
 func (s *Server) handleStatsHistory(w http.ResponseWriter, r *http.Request) {

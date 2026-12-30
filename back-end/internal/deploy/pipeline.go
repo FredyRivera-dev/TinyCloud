@@ -15,7 +15,11 @@ import (
 	"time"
 
 	"tinycloud/backend/internal/deployments"
+	"tinycloud/backend/internal/leader"
+	"tinycloud/backend/internal/metrics"
 )
+
+const defaultDeployerWorkers = 2
 
 type PipelineConfig struct {
 	DeployerID       string
@@ -30,21 +34,26 @@ type PipelineConfig struct {
 	VolumeInterval   time.Duration
 	RetentionDays    int
 	LogRetentionDays int
+	Workers          int
+	Version          string
 	Probe            bool
+	Metrics          *metrics.Metrics
 }
 
 type Pipeline struct {
-	cfg    PipelineConfig
-	store  *deployments.Store
-	docker *Docker
-	git    *GitClient
-	logger *slog.Logger
-	probe  *http.Client
+	cfg     PipelineConfig
+	store   *deployments.Store
+	docker  *Docker
+	git     *GitClient
+	logger  *slog.Logger
+	probe   *http.Client
+	metrics *metrics.Metrics
 
-	mu         sync.Mutex
-	currentID  string
-	logMu      sync.Mutex
-	logStreams map[string]*containerLogStream
+	mu                sync.Mutex
+	activeDeployments map[string]struct{}
+	activeCommands    map[string]struct{}
+	logMu             sync.Mutex
+	logStreams        map[string]*containerLogStream
 }
 
 func NewPipeline(cfg PipelineConfig, store *deployments.Store, logger *slog.Logger) *Pipeline {
@@ -78,38 +87,82 @@ func NewPipeline(cfg PipelineConfig, store *deployments.Store, logger *slog.Logg
 	if cfg.WorkDir == "" {
 		cfg.WorkDir = "/tmp"
 	}
+	if cfg.Workers <= 0 {
+		cfg.Workers = defaultDeployerWorkers
+	}
+	if cfg.Version == "" {
+		cfg.Version = "dev"
+	}
 	return &Pipeline{
-		cfg:        cfg,
-		store:      store,
-		docker:     &Docker{Runner: ExecRunner{Env: dockerEnv()}},
-		git:        &GitClient{Runner: ExecRunner{}, BaseDir: cfg.WorkDir},
-		logger:     logger,
-		probe:      &http.Client{Timeout: 5 * time.Second},
-		logStreams: make(map[string]*containerLogStream),
+		cfg:               cfg,
+		store:             store,
+		docker:            &Docker{Runner: ExecRunner{Env: dockerEnv()}},
+		git:               &GitClient{Runner: ExecRunner{}, BaseDir: cfg.WorkDir},
+		logger:            logger,
+		probe:             &http.Client{Timeout: 5 * time.Second},
+		metrics:           cfg.Metrics,
+		activeDeployments: make(map[string]struct{}),
+		activeCommands:    make(map[string]struct{}),
+		logStreams:        make(map[string]*containerLogStream),
 	}
 }
 
 func (p *Pipeline) Run(ctx context.Context) {
-	go p.deployerHeartbeat(ctx)
-	go p.statsLoop(ctx)
-	go p.volumeLoop(ctx)
-	go p.connectorLoop(ctx)
-	go p.commandLoop(ctx)
-	go p.logLoop(ctx)
+	workers := p.cfg.Workers
+	if workers <= 0 {
+		workers = defaultDeployerWorkers
+	}
 
+	p.metrics.SetDeployerWorkers(workers)
+	go p.runLoop("heartbeat", func() { p.deployerHeartbeat(ctx) })
+	go p.runLoop("reclaim", func() { p.reclaimLoop(ctx) })
+	go p.runLoop("stats", func() { p.statsLoop(ctx) })
+	go p.runLoop("volumes", func() { p.volumeLoop(ctx) })
+	go p.runLoop("connectors", func() { p.connectorLoop(ctx) })
+	go p.runLoop("command", func() { p.commandLoop(ctx) })
+	// Container log streams keep one Docker process per container open, so
+	// they live on a single leader replica. Other replicas keep processing
+	// deployments and commands and take over when the leader exits.
+	go p.runLoop("logs", func() {
+		leader.Run(ctx, p.store.Pool(), leader.KeyDeployerLogs, 5*time.Second, p.logger, func(ctx context.Context) error {
+			p.logLoop(ctx)
+			return nil
+		})
+	})
+
+	var wg sync.WaitGroup
+	for worker := 0; worker < workers; worker++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p.runLoop("deploy", func() { p.workerLoop(ctx) })
+		}()
+	}
+	<-ctx.Done()
+	wg.Wait()
+}
+
+func (p *Pipeline) runLoop(action string, fn func()) {
+	stop := p.metrics.DeployerLoopStarted(action)
+	defer stop()
+	fn()
+}
+
+// workerLoop leases and processes deployments until the context ends.
+// Multiple loops run concurrently; Postgres project locks and one-running
+// constraints keep a single project exclusive while different projects deploy
+// in parallel.
+func (p *Pipeline) workerLoop(ctx context.Context) {
 	for {
-		select {
-		case <-ctx.Done():
+		if ctx.Err() != nil {
 			return
-		default:
 		}
-		p.reclaimExpired(ctx)
 		deployment, err := p.store.LeaseNext(ctx, deployments.LeaseOptions{
 			Owner: p.cfg.DeployerID,
 			TTL:   p.cfg.LeaseTTL,
 		})
 		if err != nil {
-			if !errors.Is(err, deployments.ErrNotFound) {
+			if !errors.Is(err, deployments.ErrNotFound) && ctx.Err() == nil {
 				p.logger.Error("lease deployment failed", "error", err)
 			}
 			if !sleep(ctx, p.cfg.PollInterval) {
@@ -117,9 +170,9 @@ func (p *Pipeline) Run(ctx context.Context) {
 			}
 			continue
 		}
-		p.setCurrent(deployment.ID)
+		p.trackDeployment(deployment.ID)
 		p.processWithLease(ctx, deployment)
-		p.setCurrent("")
+		p.untrackDeployment(deployment.ID)
 	}
 }
 
@@ -138,7 +191,11 @@ func (p *Pipeline) processWithLease(ctx context.Context, deployment deployments.
 				return
 			case <-ticker.C:
 				if err := p.store.Heartbeat(processCtx, deployment.ID, p.cfg.DeployerID, p.cfg.LeaseTTL); err != nil {
-					p.logger.Warn("deployment lease lost", "deployment_id", deployment.ID, "error", err)
+					if errors.Is(err, deployments.ErrCancelRequested) {
+						p.logger.Info("deployment cancellation requested", "deployment_id", deployment.ID)
+					} else {
+						p.logger.Warn("deployment lease lost", "deployment_id", deployment.ID, "error", err)
+					}
 					cancel()
 					return
 				}
@@ -155,6 +212,29 @@ func (p *Pipeline) processWithLease(ctx context.Context, deployment deployments.
 // (for example when the lease is lost) while still bounding the call.
 func detachedTimeout(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(parent), timeout)
+}
+
+// reclaimLoop periodically reclaims expired deployment leases. Only one
+// deployer instance runs the recovery pass at a time so containers and GitHub
+// statuses are restored once even with several replicas.
+func (p *Pipeline) reclaimLoop(ctx context.Context) {
+	p.reclaimOnce(ctx)
+	ticker := time.NewTicker(p.cfg.PollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			p.reclaimOnce(ctx)
+		}
+	}
+}
+
+func (p *Pipeline) reclaimOnce(ctx context.Context) {
+	leader.RunOnce(ctx, p.store.Pool(), leader.KeyDeployerReclaim, p.logger, func(ctx context.Context) {
+		p.reclaimExpired(ctx)
+	})
 }
 
 // reclaimExpired fails deployments whose deployer stopped heartbeating and
@@ -189,6 +269,10 @@ func (p *Pipeline) recoverExpired(ctx context.Context, deployment deployments.De
 			os.Remove(envFile)
 		}
 	}
+	if deployment.Status == deployments.StatusCancelled {
+		_ = p.cfg.API.ReportGitHubStatus(context.Background(), deployment.ID, "error", "TinyCloud deployment cancelled")
+		return
+	}
 	_ = p.cfg.API.ReportGitHubStatus(context.Background(), deployment.ID, "failure", "TinyCloud deployment lost its deployer lease")
 }
 
@@ -218,11 +302,19 @@ func (p *Pipeline) process(ctx context.Context, deployment deployments.Deploymen
 		if len(message) > 4000 {
 			message = message[:4000]
 		}
-		log.Error("deployment failed", "phase", phase, "error", message)
-		// The lease may already be gone, which cancels ctx. The terminal
-		// writes still have to happen, so use a detached context.
+		// The lease or cancellation may already have cancelled ctx. The
+		// terminal writes still have to happen, so use a detached context.
 		finalCtx, cancel := detachedTimeout(ctx, 30*time.Second)
 		defer cancel()
+		requested := cancelled(finalCtx, p.store, deployment.ID)
+		if requested {
+			log.Info("deployment cancelled", "phase", phase, "error", message)
+			_ = p.store.SetPhase(finalCtx, deployment.ID, p.cfg.DeployerID, phase)
+			_ = p.store.Fail(finalCtx, deployment.ID, p.cfg.DeployerID, "cancelled by user")
+			_ = p.cfg.API.ReportGitHubStatus(context.Background(), deployment.ID, "error", "TinyCloud deployment cancelled")
+			return
+		}
+		log.Error("deployment failed", "phase", phase, "error", message)
 		_ = p.store.SetPhase(finalCtx, deployment.ID, p.cfg.DeployerID, phase)
 		_ = p.store.AddEvent(finalCtx, deployment.ID, "error", string(phase), message)
 		_ = p.store.Fail(finalCtx, deployment.ID, p.cfg.DeployerID, message)
@@ -773,7 +865,7 @@ func (p *Pipeline) collectImageDigests(ctx context.Context, model map[string]any
 
 func (p *Pipeline) deployerHeartbeat(ctx context.Context) {
 	hostname, _ := os.Hostname()
-	_ = p.store.UpsertDeployer(ctx, p.cfg.DeployerID, hostname, "1")
+	p.heartbeatDeployer(ctx, hostname)
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -781,20 +873,46 @@ func (p *Pipeline) deployerHeartbeat(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			p.mu.Lock()
-			current := p.currentID
-			p.mu.Unlock()
-			_ = p.store.UpsertDeployer(ctx, p.cfg.DeployerID, hostname, "1")
-			_ = p.store.HeartbeatDeployer(ctx, p.cfg.DeployerID, map[string]string{"deployment_id": current})
+			p.heartbeatDeployer(ctx, hostname)
 		}
+	}
+}
+
+func (p *Pipeline) heartbeatDeployer(ctx context.Context, hostname string) {
+	err := p.store.UpsertDeployer(ctx, p.cfg.DeployerID, hostname, p.cfg.Version)
+	if err == nil {
+		err = p.store.HeartbeatDeployer(ctx, p.cfg.DeployerID, p.heartbeatMetadata())
+	}
+	p.metrics.ObserveDeployerHeartbeat(err)
+	if err != nil {
+		p.logger.Warn("deployer heartbeat failed", "error", err)
+	}
+}
+
+// heartbeatMetadata reports every concurrent deployment, not just one, so the
+// dashboard and operators can see what this deployer is running.
+func (p *Pipeline) heartbeatMetadata() map[string]any {
+	active := p.activeDeploymentIDs()
+	current := ""
+	if len(active) > 0 {
+		current = active[0]
+	}
+	return map[string]any{
+		"deployment_id":      current,
+		"deployment_ids":     active,
+		"active_deployments": len(active),
+		"active_commands":    p.activeCommandCount(),
+		"workers":            p.cfg.Workers,
 	}
 }
 
 func (p *Pipeline) statsLoop(ctx context.Context) {
 	// Take one sample immediately so a fresh deployer does not leave the
 	// dashboard empty until the first tick.
-	p.sampleContainers(ctx)
-	p.pruneSamples(ctx)
+	leader.RunOnce(ctx, p.store.Pool(), leader.KeyDeployerStats, p.logger, func(ctx context.Context) {
+		p.sampleContainers(ctx)
+		p.pruneSamples(ctx)
+	})
 	ticker := time.NewTicker(p.cfg.StatsInterval)
 	defer ticker.Stop()
 	pruneTicker := time.NewTicker(6 * time.Hour)
@@ -804,10 +922,14 @@ func (p *Pipeline) statsLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			p.sampleContainers(ctx)
+			leader.RunOnce(ctx, p.store.Pool(), leader.KeyDeployerStats, p.logger, func(ctx context.Context) {
+				p.sampleContainers(ctx)
+			})
 		case <-pruneTicker.C:
-			p.pruneSamples(ctx)
-			p.pruneDocker(ctx)
+			leader.RunOnce(ctx, p.store.Pool(), leader.KeyDeployerStats, p.logger, func(ctx context.Context) {
+				p.pruneSamples(ctx)
+				p.pruneDocker(ctx)
+			})
 		}
 	}
 }
@@ -841,7 +963,9 @@ func (p *Pipeline) volumeLoop(ctx context.Context) {
 	// Measuring volumes walks every named volume on the host, so it runs on a
 	// slower schedule than container sampling. Take one sample at startup so
 	// the project storage charts populate without waiting for the first tick.
-	p.sampleVolumes(ctx)
+	leader.RunOnce(ctx, p.store.Pool(), leader.KeyDeployerVolumes, p.logger, func(ctx context.Context) {
+		p.sampleVolumes(ctx)
+	})
 	ticker := time.NewTicker(p.cfg.VolumeInterval)
 	defer ticker.Stop()
 	for {
@@ -849,7 +973,9 @@ func (p *Pipeline) volumeLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			p.sampleVolumes(ctx)
+			leader.RunOnce(ctx, p.store.Pool(), leader.KeyDeployerVolumes, p.logger, func(ctx context.Context) {
+				p.sampleVolumes(ctx)
+			})
 		}
 	}
 }
@@ -963,7 +1089,9 @@ func (p *Pipeline) sampleVolumes(ctx context.Context) {
 }
 
 func (p *Pipeline) connectorLoop(ctx context.Context) {
-	p.reconcileConnectors(ctx)
+	leader.RunOnce(ctx, p.store.Pool(), leader.KeyDeployerConnectors, p.logger, func(ctx context.Context) {
+		p.reconcileConnectors(ctx)
+	})
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -971,7 +1099,9 @@ func (p *Pipeline) connectorLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			p.reconcileConnectors(ctx)
+			leader.RunOnce(ctx, p.store.Pool(), leader.KeyDeployerConnectors, p.logger, func(ctx context.Context) {
+				p.reconcileConnectors(ctx)
+			})
 		}
 	}
 }
@@ -1040,10 +1170,67 @@ func (p *Pipeline) reconcileConnectors(ctx context.Context) {
 	}
 }
 
-func (p *Pipeline) setCurrent(id string) {
+func (p *Pipeline) trackDeployment(id string) {
 	p.mu.Lock()
-	p.currentID = id
+	if p.activeDeployments == nil {
+		p.activeDeployments = make(map[string]struct{})
+	}
+	_, existed := p.activeDeployments[id]
+	p.activeDeployments[id] = struct{}{}
 	p.mu.Unlock()
+	if !existed {
+		p.metrics.DeployerDeploymentStarted()
+	}
+}
+
+func (p *Pipeline) untrackDeployment(id string) {
+	p.mu.Lock()
+	_, existed := p.activeDeployments[id]
+	delete(p.activeDeployments, id)
+	p.mu.Unlock()
+	if existed {
+		p.metrics.DeployerDeploymentFinished()
+	}
+}
+
+func (p *Pipeline) trackCommand(id string) {
+	p.mu.Lock()
+	if p.activeCommands == nil {
+		p.activeCommands = make(map[string]struct{})
+	}
+	_, existed := p.activeCommands[id]
+	p.activeCommands[id] = struct{}{}
+	p.mu.Unlock()
+	if !existed {
+		p.metrics.DeployerCommandStarted()
+	}
+}
+
+func (p *Pipeline) untrackCommand(id string) {
+	p.mu.Lock()
+	_, existed := p.activeCommands[id]
+	delete(p.activeCommands, id)
+	p.mu.Unlock()
+	if existed {
+		p.metrics.DeployerCommandFinished()
+	}
+}
+
+func (p *Pipeline) activeDeploymentIDs() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ids := make([]string, 0, len(p.activeDeployments))
+	for id := range p.activeDeployments {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func (p *Pipeline) activeCommandCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.activeCommands)
 }
 
 func writeEnvFile(values map[string]string) (string, error) {

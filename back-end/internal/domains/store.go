@@ -65,6 +65,11 @@ func NewStore(db *pgxpool.Pool) *Store {
 	return &Store{db: db}
 }
 
+// Pool exposes the underlying connection pool for singleton background loops.
+func (s *Store) Pool() *pgxpool.Pool {
+	return s.db
+}
+
 func (s *Store) List(ctx context.Context) ([]Account, error) {
 	rows, err := s.db.Query(ctx, `
 		SELECT id, cf_account_id, name, api_token_enc, tunnel_id, tunnel_name, created_at, updated_at

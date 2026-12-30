@@ -191,21 +191,45 @@ func (w *statusWriter) Flush() {
 	}
 }
 
+// routePattern returns the canonical ServeMux pattern for r so HTTP metrics
+// never label series with project ids, usernames or other unbounded values.
+func (s *Server) routePattern(r *http.Request) string {
+	if s.mux == nil {
+		return "unmatched"
+	}
+	_, pattern := s.mux.Handler(r)
+	if pattern == "" {
+		return "unmatched"
+	}
+	if i := strings.IndexByte(pattern, ' '); i >= 0 {
+		pattern = pattern[i+1:]
+	}
+	if pattern == "" {
+		return "unmatched"
+	}
+	return pattern
+}
+
 func (s *Server) requestLogger(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		route := s.routePattern(r)
+		s.metrics.HTTPInFlightInc()
+		defer s.metrics.HTTPInFlightDec()
 		sw := &statusWriter{ResponseWriter: w}
 		next.ServeHTTP(sw, r)
 		status := sw.status
 		if status == 0 {
 			status = http.StatusOK
 		}
+		duration := time.Since(start)
+		s.metrics.ObserveHTTP(r.Method, route, status, duration)
 		s.logger.Info("http request",
 			"method", r.Method,
 			"path", r.URL.Path,
 			"status", status,
 			"bytes", sw.bytes,
-			"duration_ms", time.Since(start).Milliseconds(),
+			"duration_ms", duration.Milliseconds(),
 		)
 	})
 }

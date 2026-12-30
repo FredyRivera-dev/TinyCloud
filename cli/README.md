@@ -158,6 +158,8 @@ tinycloud server stop    [--install-dir <path>] [--timeout <seconds>]
 tinycloud server restart [--install-dir <path>] [--build]
 tinycloud server status  [--install-dir <path>] [--json]
 tinycloud server logs    [service] [--install-dir <path>] [-f] [--tail <n|all>]
+tinycloud server backup  [--install-dir <path>]
+tinycloud server restore [backup] [--remote <key>] [--install-dir <path>] --yes
 tinycloud server update  [--version X.Y.Z] [--install-dir <path>] [--dry-run]
 ```
 
@@ -179,6 +181,14 @@ tinycloud server update  [--version X.Y.Z] [--install-dir <path>] [--dry-run]
   `--format json`.
 - `logs` runs `docker compose logs` with `--tail 100` by default. `-f`
   follows, and an optional service name limits the output.
+- `backup` ensures `db` is running and runs a one-shot `api backup` container
+  that creates a Postgres dump in the shared backup volume (and uploads it to
+  S3/R2 when configured in `.env`).
+- `restore` requires `--yes`, stops `api`, `deployer` and `web`, restores a
+  local backup filename from the backup volume, a host file path, or an S3
+  key with `--remote`, then starts the app containers again even on failure.
+  Keep `.env` and its secrets (`ENCRYPTION_KEY`, `JWT_SECRET`,
+  `DEPLOYER_TOKEN`, `POSTGRES_PASSWORD`) to recover an instance.
 
 Server subcommands stream the underlying compose output and exit with its
 exit code. They select their target only through `--install-dir`, because

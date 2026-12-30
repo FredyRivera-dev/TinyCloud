@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"time"
+
+	"tinycloud/backend/internal/leader"
 )
 
 type Collector struct {
@@ -31,8 +33,8 @@ func (c *Collector) Start(ctx context.Context) {
 }
 
 func (c *Collector) run(ctx context.Context) {
-	c.collect(ctx)
-	c.prune(ctx)
+	leader.RunOnce(ctx, c.store.db, leader.KeyHostStats, c.logger, c.collect)
+	leader.RunOnce(ctx, c.store.db, leader.KeyHostStats, c.logger, c.prune)
 
 	collectTicker := time.NewTicker(c.interval)
 	defer collectTicker.Stop()
@@ -44,9 +46,9 @@ func (c *Collector) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-collectTicker.C:
-			c.collect(ctx)
+			leader.RunOnce(ctx, c.store.db, leader.KeyHostStats, c.logger, c.collect)
 		case <-pruneTicker.C:
-			c.prune(ctx)
+			leader.RunOnce(ctx, c.store.db, leader.KeyHostStats, c.logger, c.prune)
 		}
 	}
 }

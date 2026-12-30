@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"tinycloud/backend/internal/domains"
+	"tinycloud/backend/internal/leader"
 	"tinycloud/backend/internal/secrets"
 )
 
@@ -284,7 +285,7 @@ func (s *Service) client(ctx context.Context) (Settings, *ResendClient, error) {
 }
 
 func (s *Service) notifierLoop(ctx context.Context) {
-	s.notifyOnce(ctx)
+	leader.RunOnce(ctx, s.store.Pool(), leader.KeyEmailNotifier, s.logger, s.notifyOnce)
 	ticker := time.NewTicker(notifyInterval)
 	defer ticker.Stop()
 	for {
@@ -292,7 +293,7 @@ func (s *Service) notifierLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.notifyOnce(ctx)
+			leader.RunOnce(ctx, s.store.Pool(), leader.KeyEmailNotifier, s.logger, s.notifyOnce)
 		}
 	}
 }
@@ -379,7 +380,7 @@ func (s *Service) deploymentURL(ctx context.Context, failure FailedDeployment) s
 }
 
 func (s *Service) senderLoop(ctx context.Context) {
-	s.sendOnce(ctx)
+	leader.RunOnce(ctx, s.store.Pool(), leader.KeyEmailSender, s.logger, s.sendOnce)
 	ticker := time.NewTicker(sendInterval)
 	defer ticker.Stop()
 	for {
@@ -387,7 +388,7 @@ func (s *Service) senderLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.sendOnce(ctx)
+			leader.RunOnce(ctx, s.store.Pool(), leader.KeyEmailSender, s.logger, s.sendOnce)
 		}
 	}
 }
