@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -61,13 +62,19 @@ func (s *Server) beginEventStream(w http.ResponseWriter, r *http.Request) (conte
 	select {
 	case s.sseSlots <- struct{}{}:
 	default:
+		s.metrics.SSEStreamRejected()
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "Too many active streams, try again later")
 		return r.Context(), func() {}, false
 	}
+	s.metrics.SSEStreamStarted()
 	ctx, cancel := context.WithTimeout(r.Context(), maxEventStreamLifetime)
+	var once sync.Once
 	return ctx, func() {
-		cancel()
-		<-s.sseSlots
+		once.Do(func() {
+			cancel()
+			<-s.sseSlots
+			s.metrics.SSEStreamFinished()
+		})
 	}, true
 }
 

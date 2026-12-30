@@ -39,6 +39,8 @@ tinycloud server stop
 tinycloud server restart
 tinycloud server status
 tinycloud server logs
+tinycloud server backup
+tinycloud server restore [backup] --yes
 tinycloud server update
 ```
 
@@ -68,6 +70,8 @@ It is intentionally not:
 - **Projects & teams**: Admin-managed users, project owners and members, with emails visible only to their owner and admins.
 - **First-run setup**: Create the first administrator from the web UI; registration stays closed after that.
 - **Host & container stats**: CPU, memory, disk and uptime for the host, plus container history per project.
+- **Postgres backups**: scheduled `pg_dump -Fc` backups with retention, optional S3/R2 copies, a pre-update snapshot on every update, and `tinycloud server backup` / `restore`.
+- **Observability**: Prometheus metrics for the API, deployer, queues/leases, database pool and host, plus an optional internal deployer metrics listener.
 - **Database Studio**: For Postgres projects, visualize schemas and relationships, run SQL, and browse or edit table rows from the project workspace.
 - **TinyCloud CLI**: Generate, validate, inspect and diff `tinycloud.json` before deploying, and manage a local server installation with `tinycloud server ...`.
 - **Self-hosted**: Postgres, a Go API, a Next.js UI and a deployer that is the only component with Docker access.
@@ -287,8 +291,32 @@ docker/     Development and production Compose files
 
 - **web** calls same-origin `/api/*`. Next.js proxies those requests to the API, so the browser never talks to it directly.
 - **api** owns auth, users, projects, domains, GitHub, email notifications, environment variables, the deployment queue and stats. It never touches Docker.
-- **deployer** polls the queue, checks out the repository, validates the plan, builds and applies Compose, verifies the result, publishes routes and runs `cloudflared` connectors. It is the only component with Docker access.
-- **Postgres** stores users, projects, deployment history and encrypted secrets.
+- **deployer** polls the queue, checks out the repository, validates the plan, builds and applies Compose, verifies the result, publishes routes and runs `cloudflared` connectors. It is the only component with Docker access. It processes up to `DEPLOYER_WORKERS` different projects concurrently (2 by default) while keeping each project exclusive.
+- **Postgres** stores users, projects, deployment history and encrypted secrets. Advisory locks around migrations and singleton background work keep multiple API or deployer replicas from duplicating cron-like tasks such as backups, stats collection, email, reconciliation and log streaming.
+
+## 💾 Backups and recovery
+
+Production enables scheduled backups by default (`BACKUP_ENABLED=true`): the API runs `pg_dump -Fc` into the `tinycloud-backups` Docker volume, prunes dumps older than `BACKUP_RETENTION_DAYS` (14 by default), and can upload a copy to any S3-compatible bucket (AWS S3, Cloudflare R2, MinIO) when `BACKUP_S3_*` is configured. The full installer also writes `pre-update-<timestamp>.dump` under `<install-dir>/backups/` before updating an existing instance and aborts the update if that backup fails.
+
+```bash
+tinycloud server backup
+tinycloud server restore --yes
+tinycloud server restore tinycloud-20261229T100000Z.dump --yes
+tinycloud server restore --remote tinycloud/tinycloud-20261229T100000Z.dump --yes
+```
+
+`restore` stops `api`, `deployer` and `web`, restores into Postgres in a single transaction, and starts them again even if the restore fails. It requires `--yes` because it overwrites the current database. A bare filename is looked up in the local backup volume; a host path is mounted read-only into the one-shot restore container.
+
+A database dump is not a complete instance backup. Keep `.env` and the secrets that protect the data: `POSTGRES_PASSWORD` to connect, `ENCRYPTION_KEY` (and `JWT_SECRET` if `ENCRYPTION_KEY` is unset) to decrypt stored Cloudflare, GitHub and environment secrets, `JWT_SECRET` for sessions, and `DEPLOYER_TOKEN` so the recovered API and deployer can authenticate each other.
+
+## 📈 Observability
+
+- **API**: `GET /metrics` on the API port (`http://127.0.0.1:5950/metrics` on a production install). It is unauthenticated but bound to loopback/internal networks and is not proxied by the web app.
+- **Deployer**: optional Prometheus listener configured by `METRICS_ADDR` (default `127.0.0.1:9091`; production Compose binds `0.0.0.0:9091` inside the Compose network only). Set it to `off` or empty to disable.
+
+Metrics use low-cardinality labels (HTTP routes use ServeMux patterns, never raw paths) and cover HTTP requests/SSE slots, Postgres pool and queue/lease state, host CPU/memory/disk, backup runs, and deployer heartbeats, active work and loops. `tinycloud_build_info` exposes the component version.
+
+The admin **Stats** page renders a live **Metrics** section from the authenticated `GET /admin/stats/metrics` endpoint. The API gathers its own registry and scrapes the deployer through `DEPLOYER_METRICS_URL` (the Compose stacks wire `http://deployer:9091/metrics` automatically; leave it empty to show only API, queue and backup metrics). The deployer section degrades gracefully when its metrics listener is unreachable.
 
 ## 🔐 Before exposing it
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"tinycloud/backend/internal/dbstudio"
 	"tinycloud/backend/internal/deploy"
 	"tinycloud/backend/internal/deployments"
+	"tinycloud/backend/internal/metrics"
 )
 
 func main() {
@@ -32,7 +34,7 @@ func main() {
 	defer stop()
 
 	pool, err := database.Connect(ctx, cfg.databaseURL, database.PoolOptions{
-		MaxConns:          5,
+		MaxConns:          deployerPoolMax(cfg.workers),
 		MinConns:          1,
 		MaxConnLifetime:   30 * time.Minute,
 		MaxConnIdleTime:   5 * time.Minute,
@@ -44,6 +46,14 @@ func main() {
 		os.Exit(1)
 	}
 	defer pool.Close()
+
+	deployerMetrics := metrics.New("deployer", cfg.version)
+	deployerMetrics.RegisterDatabase(pool)
+	go func() {
+		if err := metrics.Serve(ctx, cfg.metricsAddr, deployerMetrics, logger); err != nil && ctx.Err() == nil {
+			logger.Error("metrics server failed", "error", err)
+		}
+	}()
 
 	store := deployments.NewStore(pool)
 	pipeline := deploy.NewPipeline(deploy.PipelineConfig{
@@ -59,7 +69,10 @@ func main() {
 		VolumeInterval:   cfg.volumeInterval,
 		RetentionDays:    cfg.retentionDays,
 		LogRetentionDays: cfg.logRetentionDays,
+		Workers:          cfg.workers,
+		Version:          cfg.version,
 		Probe:            cfg.probe,
+		Metrics:          deployerMetrics,
 	}, store, logger)
 
 	databaseWorker := deploy.NewDatabaseWorker(dbstudio.NewStore(pool), deploy.DatabaseWorkerConfig{
@@ -67,6 +80,7 @@ func main() {
 		LeaseTTL:       cfg.leaseTTL,
 		HeartbeatEvery: cfg.heartbeatEvery,
 		PollInterval:   500 * time.Millisecond,
+		Metrics:        deployerMetrics,
 	}, logger)
 	go databaseWorker.Run(ctx)
 
@@ -74,7 +88,9 @@ func main() {
 		"deployer_id", cfg.deployerID,
 		"api", cfg.apiURL,
 		"work_dir", cfg.workDir,
+		"workers", cfg.workers,
 		"probe", cfg.probe,
+		"metrics_addr", cfg.metricsAddr,
 	)
 	pipeline.Run(ctx)
 	logger.Info("deployer stopped")
@@ -95,6 +111,9 @@ type deployerConfig struct {
 	volumeInterval   time.Duration
 	retentionDays    int
 	logRetentionDays int
+	workers          int
+	version          string
+	metricsAddr      string
 	probe            bool
 }
 
@@ -113,6 +132,7 @@ func loadConfig() (deployerConfig, error) {
 		workDir:          env("DEPLOYER_WORK_DIR", "/var/lib/tinycloud/deployer"),
 		retentionDays:    90,
 		logRetentionDays: 14,
+		version:          env("TINYCLOUD_VERSION", "dev"),
 		probe:            strings.EqualFold(env("DEPLOYER_PROBE", "true"), "true"),
 	}
 	if cfg.databaseURL == "" {
@@ -153,7 +173,42 @@ func loadConfig() (deployerConfig, error) {
 		return cfg, fmt.Errorf("DEPLOYER_LOG_RETENTION_DAYS must be an integer between 1 and 365")
 	}
 	cfg.logRetentionDays = logRetention
+	workers, err := strconv.Atoi(env("DEPLOYER_WORKERS", "2"))
+	if err != nil || workers < 1 || workers > 16 {
+		return cfg, fmt.Errorf("DEPLOYER_WORKERS must be an integer between 1 and 16")
+	}
+	cfg.workers = workers
+	metricsAddr, err := parseMetricsAddr(env("METRICS_ADDR", "127.0.0.1:9091"))
+	if err != nil {
+		return cfg, err
+	}
+	cfg.metricsAddr = metricsAddr
 	return cfg, nil
+}
+
+func parseMetricsAddr(raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+	switch strings.ToLower(value) {
+	case "", "off", "disabled", "none":
+		return "", nil
+	}
+	if _, _, err := net.SplitHostPort(value); err != nil {
+		return "", fmt.Errorf("METRICS_ADDR must be host:port, off, or empty")
+	}
+	return value, nil
+}
+
+// deployerPoolMax budgets two connections per deployment worker plus lanes for
+// the runtime command loop, database jobs and background leader/reclaim work.
+func deployerPoolMax(workers int) int32 {
+	if workers < 1 {
+		workers = 1
+	}
+	max := int32(workers*2 + 2)
+	if max < 5 {
+		max = 5
+	}
+	return max
 }
 
 func durationEnv(key string, fallback, minimum time.Duration) (time.Duration, error) {

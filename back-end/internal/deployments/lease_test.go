@@ -243,3 +243,183 @@ func TestPushDeliveryIsIdempotent(t *testing.T) {
 		t.Fatalf("new commit: ok=%v err=%v, want queued", ok, err)
 	}
 }
+
+func TestReclaimExpiredDeploymentAfterCancelMarksCancelled(t *testing.T) {
+	f := newFixture(t)
+	p := f.project(slug("reclaim-cancel"))
+	leased := leaseDeployment(t, f, p.ID, "deployer-a")
+
+	if _, err := f.store.Cancel(f.ctx, leased.ID); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	if err := f.store.Heartbeat(f.ctx, leased.ID, "deployer-a", time.Minute); !errors.Is(err, deployments.ErrCancelRequested) {
+		t.Fatalf("heartbeat while cancel_requested = %v, want ErrCancelRequested", err)
+	}
+	if _, err := f.pool.Exec(f.ctx, `
+		UPDATE deployments SET lease_expires_at = now() - interval '1 minute' WHERE id = $1`, leased.ID); err != nil {
+		t.Fatalf("expire lease: %v", err)
+	}
+
+	expired, err := f.store.ReclaimExpiredLeases(f.ctx)
+	if err != nil {
+		t.Fatalf("reclaim: %v", err)
+	}
+	found := false
+	for _, item := range expired {
+		if item.ID == leased.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("cancelled expired deployment %s not returned", leased.ID)
+	}
+	if err := f.store.Heartbeat(f.ctx, leased.ID, "deployer-a", time.Minute); !errors.Is(err, deployments.ErrLeaseLost) {
+		t.Fatalf("old deployer heartbeat error = %v, want ErrLeaseLost", err)
+	}
+	got, err := f.store.Get(f.ctx, leased.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got.Status != deployments.StatusCancelled || got.CancelRequested {
+		t.Fatalf("status = %s cancel_requested = %v, want cancelled and cleared", got.Status, got.CancelRequested)
+	}
+	if got.Error != "cancelled by user" {
+		t.Fatalf("error = %q, want cancelled by user", got.Error)
+	}
+}
+
+func TestDeleteProjectCancelsRunningCommandAndFailsDatabaseJobs(t *testing.T) {
+	f := newFixture(t)
+	p := f.project(slug("delete-cancel"))
+
+	command, err := f.store.EnqueueCommand(f.ctx, p.ID, deployments.CommandRestart, &f.userID)
+	if err != nil {
+		t.Fatalf("enqueue command: %v", err)
+	}
+	leased, err := f.store.LeaseCommand(f.ctx, deployments.LeaseOptions{Owner: "deployer-a", TTL: time.Minute})
+	if err != nil {
+		t.Fatalf("lease command: %v", err)
+	}
+	if leased.ID != command.ID {
+		t.Fatalf("leased command %s, want %s", leased.ID, command.ID)
+	}
+	if _, err := f.pool.Exec(f.ctx, `
+		INSERT INTO database_jobs (id, project_id, service, kind, sql)
+		VALUES (gen_random_uuid(), $1, 'db', 'json', 'SELECT 1')`, p.ID); err != nil {
+		t.Fatalf("insert database job: %v", err)
+	}
+
+	teardown, err := f.store.DeleteProject(f.ctx, p.ID, &f.userID)
+	if err != nil {
+		t.Fatalf("delete project: %v", err)
+	}
+	if teardown.Action != deployments.CommandTeardown || teardown.Status != deployments.CommandQueued {
+		t.Fatalf("teardown command = %s/%s, want queued teardown", teardown.Action, teardown.Status)
+	}
+	if err := f.store.HeartbeatCommand(f.ctx, command.ID, "deployer-a", time.Minute); !errors.Is(err, deployments.ErrCommandCancelled) {
+		t.Fatalf("heartbeat after delete = %v, want ErrCommandCancelled", err)
+	}
+	if _, err := f.pool.Exec(f.ctx, `
+		UPDATE project_commands SET lease_expires_at = now() - interval '1 minute' WHERE id = $1`, command.ID); err != nil {
+		t.Fatalf("expire command lease: %v", err)
+	}
+
+	// LeaseCommand reclaims expired leases before leasing new work. The
+	// cancelled running command must finish as cancelled instead of being
+	// requeued.
+	_, _ = f.store.LeaseCommand(f.ctx, deployments.LeaseOptions{Owner: "deployer-b", TTL: time.Minute})
+	got, err := f.store.LatestCommand(f.ctx, p.ID)
+	if err != nil {
+		t.Fatalf("latest command: %v", err)
+	}
+	var cancelledStatus, cancelledError string
+	var cancelRequested bool
+	var finishedAt *time.Time
+	if err := f.pool.QueryRow(f.ctx, `
+		SELECT status, error, cancel_requested, finished_at
+		FROM project_commands WHERE id = $1`, command.ID,
+	).Scan(&cancelledStatus, &cancelledError, &cancelRequested, &finishedAt); err != nil {
+		t.Fatalf("query cancelled command: %v", err)
+	}
+	if cancelledStatus != string(deployments.CommandCancelled) || cancelRequested || finishedAt == nil {
+		t.Fatalf("command status = %s cancel_requested = %v finished_at = %v, want cancelled and cleared", cancelledStatus, cancelRequested, finishedAt)
+	}
+	if cancelledError != "project deleted" {
+		t.Fatalf("command error = %q, want project deleted", cancelledError)
+	}
+	if got.Action != deployments.CommandTeardown {
+		t.Fatalf("latest command = %s, want teardown", got.Action)
+	}
+
+	var jobStatus, jobError string
+	var leaseOwner string
+	if err := f.pool.QueryRow(f.ctx, `
+		SELECT status, error, lease_owner FROM database_jobs WHERE project_id = $1`, p.ID,
+	).Scan(&jobStatus, &jobError, &leaseOwner); err != nil {
+		t.Fatalf("query database job: %v", err)
+	}
+	if jobStatus != "failed" || jobError != "project deleted" || leaseOwner != "" {
+		t.Fatalf("database job = %s/%q owner=%q, want failed/project deleted and no owner", jobStatus, jobError, leaseOwner)
+	}
+}
+
+func TestConcurrentWorkerLoopsLeaseDifferentProjects(t *testing.T) {
+	f := newFixture(t)
+	const projects = 4
+	wanted := make(map[string]bool, projects)
+	for i := 0; i < projects; i++ {
+		p := f.project(slug("parallel"))
+		if _, err := f.deploy(p.ID); err != nil {
+			t.Fatalf("enqueue deployment: %v", err)
+		}
+		wanted[p.ID] = true
+	}
+
+	start := make(chan struct{})
+	results := make(chan deployments.Deployment, projects)
+	errs := make(chan error, projects)
+	for i := 0; i < projects; i++ {
+		go func() {
+			<-start
+			deployment, err := f.store.LeaseNext(f.ctx, deployments.LeaseOptions{
+				Owner: "deployer-a", TTL: time.Minute,
+			})
+			if err != nil {
+				errs <- err
+				return
+			}
+			results <- deployment
+		}()
+	}
+	close(start)
+
+	leasedProjects := make(map[string]string, projects)
+	for i := 0; i < projects; i++ {
+		select {
+		case err := <-errs:
+			t.Fatalf("worker lease failed: %v", err)
+		case deployment := <-results:
+			if !wanted[deployment.ProjectID] {
+				continue
+			}
+			if previous, exists := leasedProjects[deployment.ProjectID]; exists {
+				t.Fatalf("project %s leased twice: %s and %s", deployment.ProjectID, previous, deployment.ID)
+			}
+			leasedProjects[deployment.ProjectID] = deployment.ID
+		}
+	}
+	if len(leasedProjects) != projects {
+		t.Fatalf("leased %d of %d projects: %v", len(leasedProjects), projects, leasedProjects)
+	}
+	for projectID, deploymentID := range leasedProjects {
+		var running int
+		if err := f.pool.QueryRow(f.ctx, `
+			SELECT count(*) FROM deployments
+			WHERE project_id = $1 AND status = 'running'`, projectID).Scan(&running); err != nil {
+			t.Fatalf("count running: %v", err)
+		}
+		if running != 1 {
+			t.Fatalf("project %s has %d running deployments after leasing %s", projectID, running, deploymentID)
+		}
+	}
+}

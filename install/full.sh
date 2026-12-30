@@ -389,6 +389,51 @@ download_and_extract() {
   [ -n "$SRC_DIR" ] || die "the downloaded archive does not contain docker/docker.prod.full.yml"
 }
 
+backup_before_update() {
+  local env_file="$INSTALL_DIR/.env"
+  local compose_file="$INSTALL_DIR/app/docker/docker.prod.full.yml"
+  [ -f "$env_file" ] && [ -f "$compose_file" ] || return 0
+  docker inspect tinycloud-db >/dev/null 2>&1 || return 0
+
+  info "Backing up the TinyCloud database before updating"
+  local backups="$INSTALL_DIR/backups"
+  local stamp tmp dest attempt
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  mkdir -p "$backups"
+  chmod 700 "$backups"
+  tmp="$(mktemp "$backups/.pre-update-$stamp.XXXXXX")"
+  chmod 600 "$tmp"
+  dest="$backups/pre-update-$stamp.dump"
+
+  if ! docker compose --env-file "$env_file" -f "$compose_file" up -d db >/dev/null; then
+    rm -f "$tmp"
+    die "could not start Postgres for the pre-update backup; update aborted"
+  fi
+  for attempt in $(seq 1 30); do
+    if docker compose --env-file "$env_file" -f "$compose_file" exec -T db \
+        pg_isready -U tinycloud -d tinycloud >/dev/null 2>&1; then
+      break
+    fi
+    if [ "$attempt" -eq 30 ]; then
+      rm -f "$tmp"
+      die "Postgres did not become ready for the pre-update backup; update aborted"
+    fi
+    sleep 1
+  done
+  if ! docker compose --env-file "$env_file" -f "$compose_file" exec -T db \
+      pg_dump -U tinycloud -d tinycloud --format=custom --no-owner --no-privileges > "$tmp"; then
+    rm -f "$tmp"
+    die "pre-update backup failed; update aborted"
+  fi
+  if [ ! -s "$tmp" ]; then
+    rm -f "$tmp"
+    die "pre-update backup is empty; update aborted"
+  fi
+  mv "$tmp" "$dest"
+  chmod 600 "$dest"
+  info "Pre-update backup saved to $dest"
+}
+
 install_source() {
   local env_file="$INSTALL_DIR/.env"
   local backups="$INSTALL_DIR/backups"
@@ -633,6 +678,7 @@ TinyCloud full installer (dry run, no changes will be made)
   Install dir:  $INSTALL_DIR
   Source:       $INSTALL_DIR/app
   Env file:     $INSTALL_DIR/.env (created with fresh secrets, preserved on updates)
+  Updates:      existing instances are backed up to $INSTALL_DIR/backups/pre-update-<timestamp>.dump before updating
   Web:          http://127.0.0.1:$WEB_PORT (loopback only)
   API:          http://127.0.0.1:$API_PORT (loopback only)
   CLI:          $cli_line
@@ -659,6 +705,7 @@ main() {
   check_docker
   download_and_extract
   ensure_install_dir
+  backup_before_update
   install_source
   ensure_env_file "$ENV_FILE"
   # Record the installed release so the web UI can compare it with the latest
@@ -685,7 +732,7 @@ main() {
   if [ -n "$CLI_WRAPPER" ]; then
     cli_summary="$CLI_WRAPPER"
     cli_steps="  4. Project configuration with the CLI: tinycloud init, validate, inspect, env.
-  5. Server administration with the CLI: tinycloud server status, logs, update."
+  5. Server administration with the CLI: tinycloud server status, logs, backup, restore, update."
   elif [ "$INSTALL_CLI" -eq 0 ]; then
     cli_summary="skipped (--no-cli)"
     cli_steps="  4. The CLI was skipped with --no-cli; rerun without it to install tinycloud."
@@ -713,7 +760,8 @@ Next steps:
   3. Create the GitHub App in Admin > GitHub and connect it from your profile.
 $cli_steps
 
-To update, rerun this installer. Your .env, CLI and Docker volumes are preserved.
+To update, rerun this installer. Your .env, CLI and Docker volumes are preserved,
+and the database is backed up to $INSTALL_DIR/backups before the new version starts.
 EOF
 }
 

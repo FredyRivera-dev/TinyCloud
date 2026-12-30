@@ -88,8 +88,29 @@ func Connect(ctx context.Context, databaseURL string, opts PoolOptions) (*pgxpoo
 
 // Migrate applies every embedded SQL file once, in filename order, inside a
 // transaction. schema_migrations keeps the process idempotent across restarts.
+// A session-level advisory lock serializes concurrent API replicas: the second
+// replica waits, then sees every migration already recorded and applies none.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
-	if _, err := pool.Exec(ctx, `
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire migration connection: %w", err)
+	}
+	defer conn.Release()
+
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtextextended('tinycloud:migrations', 0))`); err != nil {
+		return fmt.Errorf("acquire migration lock: %w", err)
+	}
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock(hashtextextended('tinycloud:migrations', 0))`)
+	}()
+
+	return migrateLocked(ctx, conn)
+}
+
+func migrateLocked(ctx context.Context, conn *pgxpool.Conn) error {
+	if _, err := conn.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
 			version TEXT PRIMARY KEY,
 			applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -110,7 +131,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		version := strings.TrimSuffix(entry.Name(), ".sql")
 
 		var applied bool
-		if err := pool.QueryRow(ctx,
+		if err := conn.QueryRow(ctx,
 			`SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = $1)`, version,
 		).Scan(&applied); err != nil {
 			return fmt.Errorf("check migration %s: %w", version, err)
@@ -124,7 +145,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 			return fmt.Errorf("read migration %s: %w", version, err)
 		}
 
-		tx, err := pool.Begin(ctx)
+		tx, err := conn.Begin(ctx)
 		if err != nil {
 			return fmt.Errorf("begin migration %s: %w", version, err)
 		}

@@ -24,8 +24,10 @@ import { renderDoctor, runDoctor } from "./doctor.js";
 import {
   planServerInstall,
   resolveServerInstall,
+  runServerBackup,
   runServerCompose,
   runServerInstallPlan,
+  runServerRestore,
   serverInstallPlanLines,
   serverLogsArgs,
   serverRestartArgs,
@@ -399,6 +401,35 @@ server
           tail: options.tail,
         }),
       );
+    }),
+  );
+
+server
+  .command("backup")
+  .description("Create a Postgres backup now (local backup volume, plus S3 when configured)")
+  .option("--install-dir <path>", "server install directory")
+  .action(async (options) =>
+    runServerAction(async () => {
+      const install = await resolveServerInstall({ installDir: options.installDir });
+      return await runServerBackup(install);
+    }),
+  );
+
+server
+  .command("restore")
+  .description("Restore the Postgres database from a backup (stops the app containers during restore)")
+  .argument("[backup]", "host backup path or a backup filename in the backup volume")
+  .option("--install-dir <path>", "server install directory")
+  .option("--remote <key>", "restore a backup key from the configured S3 bucket")
+  .option("--yes", "confirm overwriting the current database", false)
+  .action(async (backup, options) =>
+    runServerAction(async () => {
+      const install = await resolveServerInstall({ installDir: options.installDir });
+      return await runServerRestore(install, {
+        ...(backup ? { backup } : {}),
+        ...(options.remote ? { remoteKey: options.remote } : {}),
+        yes: options.yes,
+      });
     }),
   );
 

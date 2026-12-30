@@ -60,6 +60,11 @@ func NewStore(db *pgxpool.Pool) *Store {
 	return &Store{db: db}
 }
 
+// Pool exposes the underlying connection pool for singleton background loops.
+func (s *Store) Pool() *pgxpool.Pool {
+	return s.db
+}
+
 func (s *Store) Enqueue(ctx context.Context, params EnqueueParams) (Job, error) {
 	job := Job{
 		ID:        uuid.NewString(),
@@ -91,13 +96,9 @@ func (s *Store) Lease(ctx context.Context, owner string, ttl time.Duration) (Job
 	if ttl <= 0 {
 		ttl = 2 * time.Minute
 	}
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		return Job{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if _, err := tx.Exec(ctx, `
+	// Reclaim expired leases in their own statement so the transition still
+	// commits when there is no queued work to hand out right now.
+	if _, err := s.db.Exec(ctx, `
 		UPDATE database_jobs SET
 			status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
 			error = 'deployer lease expired',
@@ -108,6 +109,12 @@ func (s *Store) Lease(ctx context.Context, owner string, ttl time.Duration) (Job
 	); err != nil {
 		return Job{}, err
 	}
+
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return Job{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	var job Job
 	err = tx.QueryRow(ctx, `

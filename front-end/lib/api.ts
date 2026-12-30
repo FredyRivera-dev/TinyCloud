@@ -137,6 +137,85 @@ export type StatsHistory = {
   projects: DailyProjectSample[];
 };
 
+export type QueueBreakdown = {
+  queued: number;
+  running: number;
+  awaiting_confirmation: number;
+};
+
+export type DeployerLoopMetric = {
+  action: string;
+  count: number;
+};
+
+export type HTTPRouteMetric = {
+  method: string;
+  route: string;
+  requests: number;
+  client_errors: number;
+  server_errors: number;
+  avg_duration_ms: number;
+};
+
+export type StatsMetrics = {
+  captured_at: string;
+  api: {
+    version: string;
+    go_version: string;
+    uptime_seconds: number;
+    goroutines: number;
+    memory_bytes: number;
+    requests_total: number;
+    requests_in_flight: number;
+    client_errors_total: number;
+    server_errors_total: number;
+    avg_request_duration_ms: number;
+    sse_streams_active: number;
+    sse_streams_rejected_total: number;
+  };
+  deployer: {
+    configured: boolean;
+    reachable: boolean;
+    version: string;
+    heartbeat_at: string | null;
+    heartbeat_success_total: number;
+    heartbeat_failure_total: number;
+    workers: number;
+    active_deployments: number;
+    active_commands: number;
+    loops: DeployerLoopMetric[];
+  };
+  database: {
+    connections_acquired: number;
+    connections_idle: number;
+    connections_total: number;
+    connections_max: number;
+  };
+  queues: {
+    collection_ok: boolean;
+    deployments: QueueBreakdown;
+    commands: QueueBreakdown;
+    database_jobs: QueueBreakdown;
+    cancellations_pending: {
+      deployments: number;
+      commands: number;
+    };
+    leases_expired: {
+      deployments: number;
+      commands: number;
+      database_jobs: number;
+    };
+    deployers_online: number;
+  };
+  backups: {
+    last_success_at: string | null;
+    last_duration_seconds: number;
+    success_total: number;
+    failure_total: number;
+  };
+  http_routes: HTTPRouteMetric[];
+};
+
 type ApiError = {
   error: string;
   message: string;
@@ -542,6 +621,14 @@ export async function getStatsHistory(params: {
     `/admin/stats/history?${query.toString()}`,
     { headers: authHeaders() },
     "Failed to fetch host history",
+  );
+}
+
+export async function getStatsMetrics(): Promise<StatsMetrics> {
+  return apiFetch<StatsMetrics>(
+    "/admin/stats/metrics",
+    { headers: authHeaders() },
+    "Failed to fetch runtime metrics",
   );
 }
 

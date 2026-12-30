@@ -23,6 +23,12 @@ func NewStore(db *pgxpool.Pool) *Store {
 	return &Store{db: db}
 }
 
+// Pool exposes the underlying connection pool so background loops can use
+// advisory-lock leader helpers without opening a second pool.
+func (s *Store) Pool() *pgxpool.Pool {
+	return s.db
+}
+
 type rowScanner interface {
 	Scan(dest ...any) error
 }
@@ -368,7 +374,7 @@ func (s *Store) ReclaimExpiredLeases(ctx context.Context) ([]Deployment, error) 
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	rows, err := tx.Query(ctx, `
-		SELECT id FROM deployments
+		SELECT id, cancel_requested FROM deployments
 		WHERE status = 'running'
 		  AND lease_expires_at IS NOT NULL
 		  AND lease_expires_at < now()
@@ -376,36 +382,51 @@ func (s *Store) ReclaimExpiredLeases(ctx context.Context) ([]Deployment, error) 
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	type expiredLease struct {
+		id       string
+		canceled bool
+	}
+	var ids []expiredLease
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var item expiredLease
+		if err := rows.Scan(&item.id, &item.canceled); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		ids = append(ids, id)
+		ids = append(ids, item)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for _, id := range ids {
+	for _, item := range ids {
+		status := "failed"
+		errorMessage := "deployer lease expired"
+		eventLevel := "error"
+		eventMessage := "The deployer did not renew its lease. The deployment was marked failed."
+		if item.canceled {
+			status = "cancelled"
+			errorMessage = "cancelled by user"
+			eventLevel = "warn"
+			eventMessage = "The deployer did not renew its lease after cancellation was requested. The deployment was marked cancelled."
+		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE deployments SET
-				status = 'failed',
+				status = $2,
 				phase = 'lease',
-				error = 'deployer lease expired',
+				error = $3,
 				finished_at = now(),
+				cancel_requested = false,
 				lease_owner = '',
 				lease_expires_at = NULL,
 				heartbeat_at = now()
-			WHERE id = $1`, id); err != nil {
+			WHERE id = $1`, item.id, status, errorMessage); err != nil {
 			return nil, err
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO deployment_events (deployment_id, level, phase, message)
-			VALUES ($1, 'error', 'lease', 'The deployer did not renew its lease. The deployment was marked failed.')`,
-			id); err != nil {
+			VALUES ($1, $2, 'lease', $3)`,
+			item.id, eventLevel, eventMessage); err != nil {
 			return nil, err
 		}
 	}
@@ -413,8 +434,8 @@ func (s *Store) ReclaimExpiredLeases(ctx context.Context) ([]Deployment, error) 
 		return nil, err
 	}
 	out := make([]Deployment, 0, len(ids))
-	for _, id := range ids {
-		deployment, err := s.Get(ctx, id)
+	for _, item := range ids {
+		deployment, err := s.Get(ctx, item.id)
 		if err != nil {
 			continue
 		}
@@ -431,113 +452,134 @@ func (s *Store) LeaseNext(ctx context.Context, opts LeaseOptions) (Deployment, e
 		opts.TTL = 2 * time.Minute
 	}
 
-	// Pick a candidate without locking anything. This is only a hint: the
-	// project lock and the conditional update below re-check everything.
-	var id, projectID string
-	err := s.db.QueryRow(ctx, `
-		SELECT d.id, d.project_id
-		FROM deployments d
-		WHERE d.status = 'queued'
-		  AND d.cancel_requested = false
-		  AND NOT EXISTS (
-		    SELECT 1 FROM deployments r
-		    WHERE r.project_id = d.project_id AND r.status = 'running'
-		  )
-		  AND NOT EXISTS (
-		    SELECT 1 FROM project_commands c
-		    WHERE c.project_id = d.project_id AND c.status = 'running'
-		  )
-		  AND NOT EXISTS (
-		    SELECT 1 FROM projects pr
-		    WHERE pr.id = d.project_id
-		      AND (pr.runtime_state = 'paused' OR pr.deleted_at IS NOT NULL)
-		  )
-		ORDER BY d.created_at ASC
-		LIMIT 1`).Scan(&id, &projectID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Deployment{}, ErrNotFound
-	}
-	if err != nil {
-		return Deployment{}, err
-	}
+	// Several worker loops share one deployer (and several deployers can run
+	// at once). Each contender selects a candidate and tries to take that
+	// project's advisory lock without waiting. If another worker owns the
+	// project it moves on to the next candidate instead of blocking or
+	// stealing the same row, so different projects deploy in parallel.
+	tried := make([]string, 0)
+	for {
+		if ctx.Err() != nil {
+			return Deployment{}, ctx.Err()
+		}
+		var id, projectID string
+		err := s.db.QueryRow(ctx, `
+			SELECT d.id, d.project_id
+			FROM deployments d
+			WHERE d.status = 'queued'
+			  AND d.cancel_requested = false
+			  AND NOT (d.project_id::text = ANY($1::text[]))
+			  AND NOT EXISTS (
+			    SELECT 1 FROM deployments r
+			    WHERE r.project_id = d.project_id AND r.status = 'running'
+			  )
+			  AND NOT EXISTS (
+			    SELECT 1 FROM project_commands c
+			    WHERE c.project_id = d.project_id AND c.status = 'running'
+			  )
+			  AND NOT EXISTS (
+			    SELECT 1 FROM projects pr
+			    WHERE pr.id = d.project_id
+			      AND (pr.runtime_state = 'paused' OR pr.deleted_at IS NOT NULL)
+			  )
+			ORDER BY d.created_at ASC
+			LIMIT 1`, tried).Scan(&id, &projectID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Deployment{}, ErrNotFound
+		}
+		if err != nil {
+			return Deployment{}, err
+		}
 
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		return Deployment{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+		tx, err := s.db.Begin(ctx)
+		if err != nil {
+			return Deployment{}, err
+		}
+		var locked bool
+		if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtext($1))`, projectID).Scan(&locked); err != nil {
+			_ = tx.Rollback(ctx)
+			return Deployment{}, err
+		}
+		if !locked {
+			_ = tx.Rollback(ctx)
+			tried = append(tried, projectID)
+			continue
+		}
 
-	// Take the same project advisory lock used by LeaseCommand and by the
-	// enqueue/delete transactions before locking any row. Waiting here cannot
-	// deadlock because this transaction holds no row lock yet.
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, projectID); err != nil {
-		return Deployment{}, err
+		// This statement runs after the project lock was acquired, so its
+		// snapshot sees the previous lease's committed state. The EXISTS
+		// checks keep a deployment from starting while a runtime command runs.
+		tag, err := tx.Exec(ctx, `
+			UPDATE deployments SET
+				status = 'running',
+				phase = 'fetch',
+				lease_owner = $2,
+				lease_expires_at = now() + make_interval(secs => $4),
+				heartbeat_at = now(),
+				started_at = COALESCE(started_at, now()),
+				error = ''
+			WHERE id = $1
+			  AND status = 'queued'
+			  AND cancel_requested = false
+			  AND NOT EXISTS (
+			    SELECT 1 FROM deployments r
+			    WHERE r.project_id = $3 AND r.status = 'running' AND r.id <> $1
+			  )
+			  AND NOT EXISTS (
+			    SELECT 1 FROM project_commands c
+			    WHERE c.project_id = $3 AND c.status = 'running'
+			  )
+			  AND NOT EXISTS (
+			    SELECT 1 FROM projects pr
+			    WHERE pr.id = $3
+			      AND (pr.runtime_state = 'paused' OR pr.deleted_at IS NOT NULL)
+			  )`,
+			id, opts.Owner, projectID, int(opts.TTL.Seconds()),
+		)
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			return Deployment{}, err
+		}
+		if tag.RowsAffected() == 0 {
+			_ = tx.Rollback(ctx)
+			tried = append(tried, projectID)
+			continue
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO deployment_events (deployment_id, level, phase, message)
+			VALUES ($1, 'info', 'fetch', 'Deployer leased the deployment.')`, id,
+		); err != nil {
+			_ = tx.Rollback(ctx)
+			return Deployment{}, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return Deployment{}, err
+		}
+		return s.Get(ctx, id)
 	}
-
-	// This statement runs after the lock was acquired, so its snapshot sees
-	// the previous lease's committed state. The EXISTS checks keep a
-	// deployment from starting while a runtime command runs.
-	tag, err := tx.Exec(ctx, `
-		UPDATE deployments SET
-			status = 'running',
-			phase = 'fetch',
-			lease_owner = $2,
-			lease_expires_at = now() + make_interval(secs => $4),
-			heartbeat_at = now(),
-			started_at = COALESCE(started_at, now()),
-			error = ''
-		WHERE id = $1
-		  AND status = 'queued'
-		  AND cancel_requested = false
-		  AND NOT EXISTS (
-		    SELECT 1 FROM deployments r
-		    WHERE r.project_id = $3 AND r.status = 'running' AND r.id <> $1
-		  )
-		  AND NOT EXISTS (
-		    SELECT 1 FROM project_commands c
-		    WHERE c.project_id = $3 AND c.status = 'running'
-		  )
-		  AND NOT EXISTS (
-		    SELECT 1 FROM projects pr
-		    WHERE pr.id = $3
-		      AND (pr.runtime_state = 'paused' OR pr.deleted_at IS NOT NULL)
-		  )`,
-		id, opts.Owner, projectID, int(opts.TTL.Seconds()),
-	)
-	if err != nil {
-		return Deployment{}, err
-	}
-	if tag.RowsAffected() == 0 {
-		return Deployment{}, ErrNotFound
-	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO deployment_events (deployment_id, level, phase, message)
-		VALUES ($1, 'info', 'fetch', 'Deployer leased the deployment.')`, id,
-	); err != nil {
-		return Deployment{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return Deployment{}, err
-	}
-	return s.Get(ctx, id)
 }
 
 func (s *Store) Heartbeat(ctx context.Context, id, owner string, ttl time.Duration) error {
 	if ttl <= 0 {
 		ttl = 2 * time.Minute
 	}
-	tag, err := s.db.Exec(ctx, `
+	var cancelRequested bool
+	err := s.db.QueryRow(ctx, `
 		UPDATE deployments SET
 			heartbeat_at = now(),
 			lease_expires_at = now() + make_interval(secs => $3)
-		WHERE id = $1 AND status = 'running' AND lease_owner = $2`,
+		WHERE id = $1 AND status = 'running' AND lease_owner = $2
+		RETURNING cancel_requested`,
 		id, owner, int(ttl.Seconds()),
-	)
+	).Scan(&cancelRequested)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrLeaseLost
+	}
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrLeaseLost
+	if cancelRequested {
+		return ErrCancelRequested
 	}
 	return nil
 }

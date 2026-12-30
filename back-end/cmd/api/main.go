@@ -14,6 +14,7 @@ import (
 
 	"tinycloud/backend/internal/api"
 	"tinycloud/backend/internal/auth"
+	"tinycloud/backend/internal/backup"
 	"tinycloud/backend/internal/cloudflare"
 	"tinycloud/backend/internal/config"
 	"tinycloud/backend/internal/database"
@@ -23,12 +24,17 @@ import (
 	"tinycloud/backend/internal/email"
 	"tinycloud/backend/internal/github"
 	"tinycloud/backend/internal/hoststats"
+	"tinycloud/backend/internal/metrics"
 	"tinycloud/backend/internal/projects"
 	"tinycloud/backend/internal/secrets"
 	"tinycloud/backend/internal/users"
 )
 
 func main() {
+	if handled, code := handleSubcommand(os.Args[1:]); handled {
+		os.Exit(code)
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		slog.Error("invalid configuration", "error", err)
@@ -67,6 +73,19 @@ func main() {
 		os.Exit(1)
 	}
 	logger.Info("database ready")
+
+	apiMetrics := metrics.New("api", cfg.Version)
+	apiMetrics.RegisterDatabase(pool)
+	apiMetrics.RegisterHostStats(cfg.HostProc, cfg.HostRoot, 20*time.Second)
+
+	backupService, err := backup.NewService(cfg.Backup, apiMetrics, logger)
+	if err != nil {
+		logger.Error("invalid backup configuration", "error", err)
+		os.Exit(1)
+	}
+	if cfg.Backup.Enabled {
+		go backupService.RunScheduled(ctx, pool)
+	}
 
 	userStore := users.NewStore(pool)
 	if cfg.AdminEmail != "" {
@@ -150,7 +169,7 @@ func main() {
 	deploymentStore := deployments.NewStore(pool)
 	dbJobStore := dbstudio.NewStore(pool)
 	authManager := auth.NewManager(cfg.JWTSecret, cfg.JWTExpiry)
-	handler := api.New(cfg, pool, userStore, projectStore, statsStore, domainService, githubService, deploymentStore, dbJobStore, cipher, authManager, emailService, logger)
+	handler := api.New(cfg, pool, userStore, projectStore, statsStore, domainService, githubService, deploymentStore, dbJobStore, cipher, authManager, emailService, apiMetrics, logger)
 
 	server := &http.Server{
 		Addr:              net.JoinHostPort(cfg.Host, cfg.Port),

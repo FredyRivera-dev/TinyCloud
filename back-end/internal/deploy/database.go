@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"tinycloud/backend/internal/dbstudio"
+	"tinycloud/backend/internal/leader"
+	"tinycloud/backend/internal/metrics"
 )
 
 const (
@@ -43,6 +45,7 @@ type DatabaseWorkerConfig struct {
 	LeaseTTL       time.Duration
 	HeartbeatEvery time.Duration
 	PollInterval   time.Duration
+	Metrics        *metrics.Metrics
 }
 
 // DatabaseWorker consumes database_jobs and runs them with psql inside the
@@ -59,6 +62,9 @@ func NewDatabaseWorker(store *dbstudio.Store, cfg DatabaseWorkerConfig, logger *
 	if cfg.LeaseTTL <= 0 {
 		cfg.LeaseTTL = 2 * time.Minute
 	}
+	if cfg.HeartbeatEvery <= 0 {
+		cfg.HeartbeatEvery = 20 * time.Second
+	}
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = databasePollInterval
 	}
@@ -74,7 +80,13 @@ func NewDatabaseWorker(store *dbstudio.Store, cfg DatabaseWorkerConfig, logger *
 }
 
 func (w *DatabaseWorker) Run(ctx context.Context) {
-	go w.cleanupLoop(ctx)
+	stop := w.cfg.Metrics.DeployerLoopStarted("database")
+	defer stop()
+	go func() {
+		stopCleanup := w.cfg.Metrics.DeployerLoopStarted("database_cleanup")
+		defer stopCleanup()
+		w.cleanupLoop(ctx)
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -103,9 +115,11 @@ func (w *DatabaseWorker) cleanupLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := w.store.Cleanup(ctx, databaseJobRetention); err != nil {
-				w.logger.Warn("clean database jobs failed", "error", err)
-			}
+			leader.RunOnce(ctx, w.store.Pool(), leader.KeyDatabaseJobCleanup, w.logger, func(ctx context.Context) {
+				if err := w.store.Cleanup(ctx, databaseJobRetention); err != nil {
+					w.logger.Warn("clean database jobs failed", "error", err)
+				}
+			})
 		}
 	}
 }
@@ -117,17 +131,41 @@ func (w *DatabaseWorker) runJob(ctx context.Context, job dbstudio.Job) {
 	runCtx, cancel := context.WithTimeout(ctx, databaseJobTimeout)
 	defer cancel()
 
+	heartbeatDone := make(chan struct{})
+	go func() {
+		defer close(heartbeatDone)
+		ticker := time.NewTicker(w.cfg.HeartbeatEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-ticker.C:
+				if err := w.store.Heartbeat(runCtx, job.ID, w.cfg.DeployerID, w.cfg.LeaseTTL); err != nil {
+					log.Warn("database job lease lost", "error", err)
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
 	started := time.Now()
 	result, err := w.execute(runCtx, job)
+	cancel()
+	<-heartbeatDone
+
+	finalCtx, finalCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer finalCancel()
 	if err != nil {
 		log.Warn("database job failed", "error", err)
-		if failErr := w.store.Fail(context.Background(), job.ID, w.cfg.DeployerID, cleanDatabaseError(err)); failErr != nil {
+		if failErr := w.store.Fail(finalCtx, job.ID, w.cfg.DeployerID, cleanDatabaseError(err)); failErr != nil {
 			log.Warn("could not record database job failure", "error", failErr)
 		}
 		return
 	}
 	duration := time.Since(started).Milliseconds()
-	if err := w.store.Complete(context.Background(), job.ID, w.cfg.DeployerID, result, int(duration)); err != nil {
+	if err := w.store.Complete(finalCtx, job.ID, w.cfg.DeployerID, result, int(duration)); err != nil {
 		log.Warn("could not record database job result", "error", err)
 		return
 	}

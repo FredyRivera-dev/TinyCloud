@@ -3,10 +3,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAuthStore } from "@/lib/auth-store";
+import { usePolling } from "@/hooks/usePolling";
 import {
   getStatsHistory,
+  getStatsMetrics,
   getStatsOverview,
   type StatsHistory,
+  type StatsMetrics,
   type StatsOverview,
 } from "@/lib/api";
 import { AppSidebar } from "@/components/layout/AppSidebar";
@@ -18,6 +21,7 @@ import {
   SectionHeading,
   StatCard,
 } from "@/components/stats/StatsLayout";
+import { MetricsSection } from "@/components/stats/MetricsSection";
 import { buildDailyInfraSeries, buildDailyProjectSeries } from "@/lib/stats";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
@@ -97,6 +101,8 @@ export default function StatsPage() {
 
   const [overview, setOverview] = useState<StatsOverview | null | undefined>(undefined);
   const [history, setHistory] = useState<StatsHistory | null>(null);
+  const [metrics, setMetrics] = useState<StatsMetrics | null>(null);
+  const [metricsError, setMetricsError] = useState<string | null>(null);
   const [days, setDays] = useState("7");
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
@@ -147,10 +153,20 @@ export default function StatsPage() {
     }
   }, [days]);
 
+  const loadMetrics = useCallback(async () => {
+    try {
+      const m = await getStatsMetrics();
+      setMetrics(m);
+      setMetricsError(null);
+    } catch (e) {
+      setMetricsError(e instanceof Error ? e.message : "Failed to load metrics");
+    }
+  }, []);
+
   async function handleRefresh() {
     setRefreshing(true);
     try {
-      await Promise.all([loadSnapshot(), loadHistory()]);
+      await Promise.all([loadSnapshot(), loadHistory(), loadMetrics()]);
     } finally {
       setRefreshing(false);
     }
@@ -207,6 +223,14 @@ export default function StatsPage() {
       cancelled = true;
     };
   }, [token, role, days]);
+
+  const metricsEnabled = Boolean(token && role === "admin");
+  useEffect(() => {
+    if (!metricsEnabled) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void loadMetrics();
+  }, [metricsEnabled, loadMetrics]);
+  usePolling(loadMetrics, 60_000, metricsEnabled);
 
   const chartData = useMemo(() => {
     return (history?.host ?? []).map((row) => ({
@@ -688,9 +712,15 @@ export default function StatsPage() {
                   )}
                 </section>
 
+                <MetricsSection
+                  metrics={metrics}
+                  error={metricsError}
+                  onRetry={() => void loadMetrics()}
+                />
+
                 <p className="border-t border-border pt-4 text-[11px] text-muted-foreground">
                   Host samples every 60 seconds, services every 30 seconds. History is retained for
-                  90 days.
+                  90 days. Runtime metrics are live and refresh with this page.
                 </p>
               </>
             )}

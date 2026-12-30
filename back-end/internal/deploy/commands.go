@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"tinycloud/backend/internal/deployments"
@@ -42,9 +43,14 @@ func (p *Pipeline) commandLoop(ctx context.Context) {
 func (p *Pipeline) runCommand(ctx context.Context, command deployments.Command) {
 	log := p.logger.With("command_id", command.ID, "project_id", command.ProjectID,
 		"action", string(command.Action), "attempt", command.Attempts)
+	p.trackCommand(command.ID)
+	defer p.untrackCommand(command.ID)
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	var mu sync.Mutex
+	cancelRequested := false
+	leaseLost := false
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -55,11 +61,24 @@ func (p *Pipeline) runCommand(ctx context.Context, command deployments.Command) 
 			case <-runCtx.Done():
 				return
 			case <-ticker.C:
-				if err := p.store.HeartbeatCommand(runCtx, command.ID, p.cfg.DeployerID, p.cfg.LeaseTTL); err != nil {
-					log.Warn("command lease lost", "error", err)
-					cancel()
-					return
+				err := p.store.HeartbeatCommand(runCtx, command.ID, p.cfg.DeployerID, p.cfg.LeaseTTL)
+				if err == nil {
+					continue
 				}
+				mu.Lock()
+				if errors.Is(err, deployments.ErrCommandCancelled) {
+					cancelRequested = true
+				} else {
+					leaseLost = true
+				}
+				mu.Unlock()
+				if errors.Is(err, deployments.ErrCommandCancelled) {
+					log.Info("runtime command cancellation requested")
+				} else {
+					log.Warn("command lease lost", "error", err)
+				}
+				cancel()
+				return
 			}
 		}
 	}()
@@ -68,11 +87,28 @@ func (p *Pipeline) runCommand(ctx context.Context, command deployments.Command) 
 	cancel()
 	<-done
 
+	mu.Lock()
+	wasCancelRequested := cancelRequested
+	wasLeaseLost := leaseLost
+	mu.Unlock()
+
 	// Record the outcome with a detached context: runCtx is cancelled when the
-	// lease is lost, but the final state write still has to be attempted.
+	// lease is lost or cancellation is requested, but the final state write
+	// still has to be attempted.
 	finalCtx, finalCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer finalCancel()
+	if wasCancelRequested {
+		log.Info("runtime command cancelled")
+		if markErr := p.store.MarkCommandCancelled(finalCtx, command.ID, p.cfg.DeployerID, "cancelled"); markErr != nil {
+			log.Warn("could not record command cancellation", "error", markErr)
+		}
+		return
+	}
 	if err != nil {
+		if wasLeaseLost {
+			log.Warn("runtime command stopped after losing its lease", "error", err)
+			return
+		}
 		log.Error("runtime command failed", "error", err)
 		if failErr := p.store.FailCommand(finalCtx, command.ID, p.cfg.DeployerID, err.Error(), commandRetryDelay); failErr != nil {
 			log.Warn("could not record command failure", "error", failErr)

@@ -36,29 +36,31 @@ const (
 )
 
 type Command struct {
-	ID          string        `json:"id"`
-	ProjectID   string        `json:"project_id"`
-	ProjectSlug string        `json:"project_slug"`
-	Action      CommandAction `json:"action"`
-	Status      CommandStatus `json:"status"`
-	Attempts    int           `json:"attempts"`
-	MaxAttempts int           `json:"max_attempts"`
-	Error       string        `json:"error,omitempty"`
-	RequestedBy *string       `json:"requested_by,omitempty"`
-	CreatedAt   time.Time     `json:"created_at"`
-	StartedAt   *time.Time    `json:"started_at,omitempty"`
-	FinishedAt  *time.Time    `json:"finished_at,omitempty"`
+	ID              string        `json:"id"`
+	ProjectID       string        `json:"project_id"`
+	ProjectSlug     string        `json:"project_slug"`
+	Action          CommandAction `json:"action"`
+	Status          CommandStatus `json:"status"`
+	Attempts        int           `json:"attempts"`
+	MaxAttempts     int           `json:"max_attempts"`
+	Error           string        `json:"error,omitempty"`
+	CancelRequested bool          `json:"cancel_requested"`
+	RequestedBy     *string       `json:"requested_by,omitempty"`
+	CreatedAt       time.Time     `json:"created_at"`
+	StartedAt       *time.Time    `json:"started_at,omitempty"`
+	FinishedAt      *time.Time    `json:"finished_at,omitempty"`
 }
 
 const commandColumns = `
 	id, project_id, project_slug, action, status, attempts, max_attempts,
-	error, requested_by, created_at, started_at, finished_at`
+	error, cancel_requested, requested_by, created_at, started_at, finished_at`
 
 func scanCommand(row rowScanner) (Command, error) {
 	var c Command
 	err := row.Scan(
 		&c.ID, &c.ProjectID, &c.ProjectSlug, &c.Action, &c.Status, &c.Attempts,
-		&c.MaxAttempts, &c.Error, &c.RequestedBy, &c.CreatedAt, &c.StartedAt, &c.FinishedAt,
+		&c.MaxAttempts, &c.Error, &c.CancelRequested, &c.RequestedBy,
+		&c.CreatedAt, &c.StartedAt, &c.FinishedAt,
 	)
 	return c, err
 }
@@ -250,6 +252,22 @@ func (s *Store) DeleteProject(ctx context.Context, projectID string, requestedBy
 	); err != nil {
 		return Command{}, err
 	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE project_commands SET cancel_requested = true
+		WHERE project_id = $1 AND status = 'running' AND action <> 'teardown'`, projectID,
+	); err != nil {
+		return Command{}, err
+	}
+	// Database Studio jobs cannot continue against a deleted project. Running
+	// workers notice the lost lease on their next heartbeat and stop psql.
+	if _, err := tx.Exec(ctx, `
+		UPDATE database_jobs SET
+			status = 'failed', error = 'project deleted', finished_at = now(),
+			lease_owner = '', lease_expires_at = NULL
+		WHERE project_id = $1 AND status IN ('queued', 'running')`, projectID,
+	); err != nil {
+		return Command{}, err
+	}
 
 	command, err := scanCommand(tx.QueryRow(ctx, `
 		INSERT INTO project_commands (id, project_id, project_slug, action, max_attempts, requested_by)
@@ -288,15 +306,36 @@ func (s *Store) LatestCommand(ctx context.Context, projectID string) (Command, e
 // while another transaction waits for a project lock.
 func (s *Store) reclaimExpiredCommands(ctx context.Context) error {
 	// Commands are idempotent, so an expired one goes back to the queue until
-	// it runs out of attempts.
+	// it runs out of attempts. A command cancelled by a project deletion (or
+	// an explicit cancel request) is never requeued, even if its deployer is
+	// gone and its lease expires.
 	_, err := s.db.Exec(ctx, `
-		UPDATE project_commands SET
-			status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
-			error = 'deployer lease expired',
-			finished_at = CASE WHEN attempts >= max_attempts THEN now() ELSE NULL END,
+		UPDATE project_commands c SET
+			status = CASE
+				WHEN c.cancel_requested OR (p.deleted_at IS NOT NULL AND c.action <> 'teardown') THEN 'cancelled'
+				WHEN c.attempts >= c.max_attempts THEN 'failed'
+				ELSE 'queued'
+			END,
+			error = CASE
+				WHEN p.deleted_at IS NOT NULL AND c.action <> 'teardown' THEN 'project deleted'
+				WHEN c.cancel_requested THEN 'cancelled'
+				ELSE 'deployer lease expired'
+			END,
+			finished_at = CASE
+				WHEN c.cancel_requested
+					OR (p.deleted_at IS NOT NULL AND c.action <> 'teardown')
+					OR c.attempts >= c.max_attempts
+				THEN now()
+				ELSE NULL
+			END,
+			cancel_requested = false,
 			lease_owner = '',
 			lease_expires_at = NULL
-		WHERE status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at < now()`)
+		FROM projects p
+		WHERE p.id = c.project_id
+		  AND c.status = 'running'
+		  AND c.lease_expires_at IS NOT NULL
+		  AND c.lease_expires_at < now()`)
 	return err
 }
 
@@ -319,8 +358,11 @@ func (s *Store) LeaseCommand(ctx context.Context, opts LeaseOptions) (Command, e
 	err := s.db.QueryRow(ctx, `
 		SELECT c.id, c.project_id
 		FROM project_commands c
+		JOIN projects p ON p.id = c.project_id
 		WHERE c.status = 'queued'
+		  AND c.cancel_requested = false
 		  AND c.run_after <= now()
+		  AND (p.deleted_at IS NULL OR c.action = 'teardown')
 		  AND NOT EXISTS (
 		    SELECT 1 FROM project_commands r
 		    WHERE r.project_id = c.project_id AND r.status = 'running'
@@ -353,16 +395,21 @@ func (s *Store) LeaseCommand(ctx context.Context, opts LeaseOptions) (Command, e
 	// Fresh statement snapshot after the lock: the previous lease's running
 	// row is visible here.
 	command, err := scanCommand(tx.QueryRow(ctx, `
-		UPDATE project_commands SET
+		UPDATE project_commands c SET
 			status = 'running',
-			attempts = attempts + 1,
+			attempts = c.attempts + 1,
 			lease_owner = $2,
 			lease_expires_at = now() + make_interval(secs => $4),
-			started_at = COALESCE(started_at, now()),
+			started_at = COALESCE(c.started_at, now()),
 			error = ''
-		WHERE id = $1
-		  AND status = 'queued'
-		  AND run_after <= now()
+		WHERE c.id = $1
+		  AND c.status = 'queued'
+		  AND c.cancel_requested = false
+		  AND c.run_after <= now()
+		  AND EXISTS (
+		    SELECT 1 FROM projects p
+		    WHERE p.id = $3 AND (p.deleted_at IS NULL OR c.action = 'teardown')
+		  )
 		  AND NOT EXISTS (
 		    SELECT 1 FROM project_commands r
 		    WHERE r.project_id = $3 AND r.status = 'running' AND r.id <> $1
@@ -387,16 +434,21 @@ func (s *Store) LeaseCommand(ctx context.Context, opts LeaseOptions) (Command, e
 }
 
 func (s *Store) HeartbeatCommand(ctx context.Context, id, owner string, ttl time.Duration) error {
-	tag, err := s.db.Exec(ctx, `
+	var cancelRequested bool
+	err := s.db.QueryRow(ctx, `
 		UPDATE project_commands
 		SET lease_expires_at = now() + make_interval(secs => $3)
-		WHERE id = $1 AND status = 'running' AND lease_owner = $2`,
-		id, owner, int(ttl.Seconds()))
+		WHERE id = $1 AND status = 'running' AND lease_owner = $2
+		RETURNING cancel_requested`,
+		id, owner, int(ttl.Seconds())).Scan(&cancelRequested)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrLeaseLost
+	}
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrLeaseLost
+	if cancelRequested {
+		return ErrCommandCancelled
 	}
 	return nil
 }
@@ -404,7 +456,10 @@ func (s *Store) HeartbeatCommand(ctx context.Context, id, owner string, ttl time
 func (s *Store) CompleteCommand(ctx context.Context, id, owner string) error {
 	tag, err := s.db.Exec(ctx, `
 		UPDATE project_commands SET
-			status = 'succeeded', finished_at = now(), error = '',
+			status = CASE WHEN cancel_requested THEN 'cancelled' ELSE 'succeeded' END,
+			error = CASE WHEN cancel_requested THEN 'cancelled' ELSE '' END,
+			finished_at = now(),
+			cancel_requested = false,
 			lease_owner = '', lease_expires_at = NULL
 		WHERE id = $1 AND status = 'running' AND lease_owner = $2`, id, owner)
 	if err != nil {
@@ -416,18 +471,49 @@ func (s *Store) CompleteCommand(ctx context.Context, id, owner string) error {
 	return nil
 }
 
+// MarkCommandCancelled finishes a running command whose cancellation was
+// requested (for example because its project was deleted).
+func (s *Store) MarkCommandCancelled(ctx context.Context, id, owner, message string) error {
+	if len(message) > 4000 {
+		message = message[:4000]
+	}
+	tag, err := s.db.Exec(ctx, `
+		UPDATE project_commands SET
+			status = 'cancelled', error = $3, finished_at = now(),
+			cancel_requested = false,
+			lease_owner = '', lease_expires_at = NULL
+		WHERE id = $1 AND status = 'running' AND lease_owner = $2`,
+		id, owner, message)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrLeaseLost
+	}
+	return nil
+}
+
 // FailCommand records a failed attempt. The command goes back to the queue
-// with a delay until it runs out of attempts, then it stays failed.
+// with a delay until it runs out of attempts, then it stays failed. If a
+// cancellation arrived while it was running, it finishes as cancelled instead.
 func (s *Store) FailCommand(ctx context.Context, id, owner, message string, retryIn time.Duration) error {
 	if len(message) > 4000 {
 		message = message[:4000]
 	}
 	tag, err := s.db.Exec(ctx, `
 		UPDATE project_commands SET
-			status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
-			error = $3,
+			status = CASE
+				WHEN cancel_requested THEN 'cancelled'
+				WHEN attempts >= max_attempts THEN 'failed'
+				ELSE 'queued'
+			END,
+			error = CASE WHEN cancel_requested THEN 'cancelled' ELSE $3 END,
 			run_after = now() + make_interval(secs => $4),
-			finished_at = CASE WHEN attempts >= max_attempts THEN now() ELSE NULL END,
+			finished_at = CASE
+				WHEN cancel_requested OR attempts >= max_attempts THEN now()
+				ELSE NULL
+			END,
+			cancel_requested = false,
 			lease_owner = '',
 			lease_expires_at = NULL
 		WHERE id = $1 AND status = 'running' AND lease_owner = $2`,
